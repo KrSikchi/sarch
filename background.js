@@ -1,268 +1,21 @@
 // Arc - Background Service Worker
+importScripts('search.js');
 
-// MRU (Most Recently Used) tab tracking
-let mruTabIds = []; // Ordered list of tab IDs, most recent first
+const { rank, isLikelyUrl, toNavigableUrl, getHost } = self.ArcSearch;
 
-// Initialize MRU from current tabs
-async function initMruList() {
-  const tabs = await chrome.tabs.query({ currentWindow: true });
-  // Start with current tab order, active tab first
-  const activeTab = tabs.find(t => t.active);
-  mruTabIds = tabs.map(t => t.id);
-  if (activeTab) {
-    mruTabIds = [activeTab.id, ...mruTabIds.filter(id => id !== activeTab.id)];
-  }
-}
+const PALETTE_URL = chrome.runtime.getURL('palette.html');
+const EXTENSION_ORIGIN = chrome.runtime.getURL('');
+const NEW_TAB_URLS = new Set([
+  '',
+  'about:blank',
+  'chrome://newtab',
+  'chrome://new-tab-page',
+  'chrome://new-tab-page-third-party',
+  'edge://newtab'
+]);
 
-// Track tab activations for MRU
-chrome.tabs.onActivated.addListener(({ tabId, windowId }) => {
-  // Move activated tab to front of MRU list
-  mruTabIds = [tabId, ...mruTabIds.filter(id => id !== tabId)];
-});
+const LIMITS = { tabs: 10, bookmarks: 10, actions: 5, recents: 5, favorites: 8 };
 
-// Remove closed tabs from MRU
-chrome.tabs.onRemoved.addListener((tabId) => {
-  mruTabIds = mruTabIds.filter(id => id !== tabId);
-});
-
-// Add new tabs to MRU
-chrome.tabs.onCreated.addListener((tab) => {
-  if (tab.id && !mruTabIds.includes(tab.id)) {
-    mruTabIds.unshift(tab.id);
-  }
-});
-
-// Initialize on startup
-initMruList();
-
-// Proactively cache favicons from all tabs
-async function cacheFaviconsFromAllTabs() {
-  const tabs = await chrome.tabs.query({});
-  const { faviconCache = {} } = await chrome.storage.local.get(['faviconCache']);
-  
-  let updated = false;
-  for (const tab of tabs) {
-    if (tab.favIconUrl && tab.url && !tab.favIconUrl.startsWith('chrome://')) {
-      const cacheKey = getFaviconCacheKey(tab.url);
-      if (!faviconCache[cacheKey]) {
-        faviconCache[cacheKey] = tab.favIconUrl;
-        updated = true;
-      }
-    }
-  }
-  
-  if (updated) {
-    await chrome.storage.local.set({ faviconCache });
-  }
-}
-
-// Cache on startup
-cacheFaviconsFromAllTabs();
-
-// Cache when tabs update
-chrome.tabs.onUpdated.addListener((tabId, changeInfo, tab) => {
-  if (changeInfo.favIconUrl && tab.url) {
-    const cacheKey = getFaviconCacheKey(tab.url);
-    chrome.storage.local.get(['faviconCache'], ({ faviconCache = {} }) => {
-      faviconCache[cacheKey] = changeInfo.favIconUrl;
-      chrome.storage.local.set({ faviconCache });
-    });
-  }
-});
-
-chrome.commands.onCommand.addListener(async (command) => {
-  if (command === 'toggle-palette') {
-    const [tab] = await chrome.tabs.query({ active: true, currentWindow: true });
-    if (tab?.id) {
-      try {
-        await chrome.scripting.executeScript({
-          target: { tabId: tab.id },
-          files: ['content.js']
-        });
-        await chrome.scripting.insertCSS({
-          target: { tabId: tab.id },
-          files: ['styles.css']
-        });
-        chrome.tabs.sendMessage(tab.id, { action: 'toggle' });
-      } catch (e) {
-        // Can't inject into chrome:// pages, etc.
-        console.log('Cannot inject into this page:', e);
-      }
-    }
-  }
-  
-  if (command === 'quick-switch') {
-    const [tab] = await chrome.tabs.query({ active: true, currentWindow: true });
-    if (tab?.id) {
-      try {
-        await chrome.scripting.executeScript({
-          target: { tabId: tab.id },
-          files: ['content.js']
-        });
-        await chrome.scripting.insertCSS({
-          target: { tabId: tab.id },
-          files: ['styles.css']
-        });
-        chrome.tabs.sendMessage(tab.id, { action: 'quick-switch' });
-      } catch (e) {
-        // Can't inject into chrome:// pages, fallback to direct switch
-        console.log('Cannot inject, switching directly');
-        // Direct switch to previous tab
-        if (mruTabIds.length > 1) {
-          await chrome.tabs.update(mruTabIds[1], { active: true });
-        }
-      }
-    }
-  }
-});
-
-// Available actions
-const ACTIONS = [
-  {
-    id: 'cleanup',
-    type: 'action',
-    title: 'Cleanup',
-    description: 'Close tabs without matching bookmarks, keep one per domain',
-    icon: '✨',
-    keywords: ['cleanup', 'clean', 'tidy', 'organize', 'dedupe'],
-    hasSettings: false
-  },
-  {
-    id: 'reset',
-    type: 'action',
-    title: 'Reset',
-    description: 'Close all tabs and open home page',
-    icon: '💫',
-    keywords: ['reset', 'close all', 'fresh', 'clear', 'new', 'start over', 'home'],
-    hasSettings: true
-  },
-  {
-    id: 'settings',
-    type: 'action',
-    title: 'Settings',
-    description: 'Configure Arc preferences',
-    icon: '⚙️',
-    keywords: ['settings', 'config', 'configure', 'preferences', 'options', 'search engine'],
-    hasSettings: true
-  },
-  {
-    id: 'open-bookmarks',
-    type: 'action',
-    title: 'Open Bookmarks',
-    description: 'Open Chrome bookmarks manager',
-    icon: '📚',
-    keywords: ['open', 'bookmarks', 'bookmark manager', 'chrome'],
-    hasSettings: false,
-    chromeUrl: 'chrome://bookmarks'
-  },
-  {
-    id: 'open-extensions',
-    type: 'action',
-    title: 'Open Extensions',
-    description: 'Open Chrome extensions page',
-    icon: '🧩',
-    keywords: ['open', 'extensions', 'plugins', 'addons', 'chrome'],
-    hasSettings: false,
-    chromeUrl: 'chrome://extensions'
-  },
-  {
-    id: 'open-history',
-    type: 'action',
-    title: 'Open History',
-    description: 'Open Chrome browsing history',
-    icon: '🕐',
-    keywords: ['open', 'history', 'past', 'visited', 'chrome'],
-    hasSettings: false,
-    chromeUrl: 'chrome://history'
-  },
-  {
-    id: 'open-downloads',
-    type: 'action',
-    title: 'Open Downloads',
-    description: 'Open Chrome downloads page',
-    icon: '📥',
-    keywords: ['open', 'downloads', 'files', 'chrome'],
-    hasSettings: false,
-    chromeUrl: 'chrome://downloads'
-  },
-  {
-    id: 'open-chrome-settings',
-    type: 'action',
-    title: 'Open Chrome Settings',
-    description: 'Open Chrome settings page',
-    icon: '🔧',
-    keywords: ['open', 'chrome settings', 'preferences', 'chrome'],
-    hasSettings: false,
-    chromeUrl: 'chrome://settings'
-  },
-  {
-    id: 'open-passwords',
-    type: 'action',
-    title: 'Open Passwords',
-    description: 'Open Chrome password manager',
-    icon: '🔑',
-    keywords: ['open', 'passwords', 'password manager', 'keys', 'chrome'],
-    hasSettings: false,
-    chromeUrl: 'chrome://settings/passwords'
-  },
-  {
-    id: 'reload-extension',
-    type: 'action',
-    title: 'Reload Extension',
-    description: 'Reload Arc (dev mode)',
-    icon: '🔄',
-    keywords: ['reload', 'refresh', 'restart', 'dev', 'extension', 'update'],
-    hasSettings: false
-  }
-];
-
-chrome.runtime.onMessage.addListener((request, sender, sendResponse) => {
-  if (request.action === 'search') {
-    handleSearch(request.query).then(sendResponse);
-    return true; // async response
-  }
-  if (request.action === 'openResult') {
-    handleOpenResult(request.result).then(sendResponse);
-    return true;
-  }
-  if (request.action === 'executeAction') {
-    executeAction(request.actionId, request.openSettings).then(sendResponse);
-    return true;
-  }
-  if (request.action === 'getActionMeta') {
-    const action = ACTIONS.find(a => a.id === request.actionId);
-    sendResponse(action || null);
-    return true;
-  }
-  if (request.action === 'getMruTabs') {
-    getMruTabs().then(sendResponse);
-    return true;
-  }
-  if (request.action === 'switchToTab') {
-    chrome.tabs.update(request.tabId, { active: true }).then(() => {
-      sendResponse({ success: true });
-    });
-    return true;
-  }
-  if (request.action === 'navigateOrSearch') {
-    handleNavigateOrSearch(request.query).then(sendResponse);
-    return true;
-  }
-  if (request.action === 'reload-extension') {
-    chrome.runtime.reload();
-    return true;
-  }
-  if (request.type === 'getCommands') {
-    chrome.commands.getAll().then(sendResponse);
-    return true;
-  }
-  if (request.type === 'openShortcuts') {
-    chrome.tabs.create({ url: 'chrome://extensions/shortcuts' });
-    return true;
-  }
-});
-
-// Search engine URL templates
 const SEARCH_ENGINES = {
   google: 'https://www.google.com/search?q=',
   duckduckgo: 'https://duckduckgo.com/?q=',
@@ -275,326 +28,509 @@ const SEARCH_ENGINES = {
   claude: 'https://claude.ai/new?q='
 };
 
-// Check if string looks like a URL
-function isLikelyUrl(str) {
-  // Has protocol
-  if (/^https?:\/\//i.test(str)) return true;
-  // Looks like domain.tld (with at least one dot and valid TLD pattern)
-  if (/^[a-z0-9]([a-z0-9-]*[a-z0-9])?(\.[a-z]{2,})+/i.test(str) && !str.includes(' ')) return true;
-  // localhost or IP
-  if (/^(localhost|(\d{1,3}\.){3}\d{1,3})(:\d+)?/i.test(str)) return true;
-  return false;
-}
+const ACTIONS = [
+  {
+    id: 'cleanup',
+    type: 'action',
+    title: 'Cleanup',
+    description: 'Close tabs without a matching bookmark, keep one per site',
+    icon: '✨',
+    keywords: ['cleanup', 'clean', 'tidy', 'organize', 'dedupe', 'close'],
+    hasSettings: false
+  },
+  {
+    id: 'reset',
+    type: 'action',
+    title: 'Reset',
+    description: 'Close all tabs and open your home page',
+    icon: '💫',
+    keywords: ['reset', 'close all', 'fresh', 'clear', 'start over', 'home'],
+    hasSettings: true
+  },
+  {
+    id: 'settings',
+    type: 'action',
+    title: 'Settings',
+    description: 'Search engine, theme, shortcuts and reset URL',
+    icon: '⚙️',
+    keywords: ['settings', 'config', 'configure', 'preferences', 'options', 'search engine', 'theme', 'shortcuts'],
+    hasSettings: true
+  },
+  { id: 'open-bookmarks', type: 'action', title: 'Open Bookmarks', description: 'Chrome bookmark manager', icon: '📚', keywords: ['open', 'bookmarks', 'bookmark manager'], chromeUrl: 'chrome://bookmarks' },
+  { id: 'open-extensions', type: 'action', title: 'Open Extensions', description: 'Chrome extensions page', icon: '🧩', keywords: ['open', 'extensions', 'plugins', 'addons'], chromeUrl: 'chrome://extensions' },
+  { id: 'open-history', type: 'action', title: 'Open History', description: 'Chrome browsing history', icon: '🕐', keywords: ['open', 'history', 'past', 'visited'], chromeUrl: 'chrome://history' },
+  { id: 'open-downloads', type: 'action', title: 'Open Downloads', description: 'Chrome downloads page', icon: '📥', keywords: ['open', 'downloads', 'files'], chromeUrl: 'chrome://downloads' },
+  { id: 'open-chrome-settings', type: 'action', title: 'Open Chrome Settings', description: 'Chrome settings page', icon: '🔧', keywords: ['open', 'chrome settings', 'preferences'], chromeUrl: 'chrome://settings' },
+  { id: 'open-passwords', type: 'action', title: 'Open Passwords', description: 'Chrome password manager', icon: '🔑', keywords: ['open', 'passwords', 'password manager', 'keys'], chromeUrl: 'chrome://password-manager/passwords' },
+  { id: 'open-shortcuts', type: 'action', title: 'Configure Shortcuts', description: 'Change the Arc keyboard shortcuts', icon: '⌨️', keywords: ['shortcuts', 'keyboard', 'keys', 'hotkeys', 'bind'], chromeUrl: 'chrome://extensions/shortcuts' },
+  { id: 'reload-extension', type: 'action', title: 'Reload Extension', description: 'Reload Arc (for development)', icon: '🔄', keywords: ['reload', 'refresh', 'restart', 'dev', 'extension'] }
+];
 
-// Handle enter with no results - navigate to URL or search
-async function handleNavigateOrSearch(query) {
-  const q = query.trim();
-  if (!q) return { success: false };
-  
-  let url;
-  if (isLikelyUrl(q)) {
-    // It's a URL - add protocol if missing
-    url = q.startsWith('http') ? q : 'https://' + q;
-  } else {
-    // It's a search query - use configured search engine
-    const { searchEngine = 'google' } = await chrome.storage.sync.get(['searchEngine']);
-    const baseUrl = SEARCH_ENGINES[searchEngine] || SEARCH_ENGINES.google;
-    url = baseUrl + encodeURIComponent(q);
-  }
-  
-  await chrome.tabs.create({ url });
-  return { success: true, url };
-}
+// ---------------------------------------------------------------------------
+// MRU (most recently used) tab order
+// Persisted in chrome.storage.session so it survives the service worker being
+// suspended. Seeded from Tab.lastAccessed when the browser starts.
+// ---------------------------------------------------------------------------
 
-// Get tabs sorted by MRU order
-async function getMruTabs() {
-  const tabs = await chrome.tabs.query({ currentWindow: true });
-  const { faviconCache = {} } = await chrome.storage.local.get(['faviconCache']);
-  
-  // Create a map for quick lookup
-  const tabMap = new Map(tabs.map(t => [t.id, t]));
-  
-  // Sort tabs by MRU order
-  const sortedTabs = [];
-  for (const tabId of mruTabIds) {
-    const tab = tabMap.get(tabId);
-    if (tab) {
-      sortedTabs.push({
-        type: 'tab',
-        id: tab.id,
-        title: tab.title || 'Untitled',
-        url: tab.url,
-        host: getHost(tab.url),
-        favIconUrl: tab.favIconUrl || faviconCache[getFaviconCacheKey(tab.url)] || null
-      });
-    }
-  }
-  
-  // Add any tabs not in MRU list (shouldn't happen, but just in case)
-  for (const tab of tabs) {
-    if (!mruTabIds.includes(tab.id)) {
-      sortedTabs.push({
-        type: 'tab',
-        id: tab.id,
-        title: tab.title || 'Untitled',
-        url: tab.url,
-        host: getHost(tab.url),
-        favIconUrl: tab.favIconUrl || faviconCache[getFaviconCacheKey(tab.url)] || null
-      });
-    }
-  }
-  
-  return sortedTabs;
-}
+let mruIds = null;
+let mruLoading = null;
 
-async function handleSearch(query) {
-  const q = query.toLowerCase().trim();
-  if (!q) return { tabs: [], bookmarks: [], bookmarksSecondary: [], actions: [] };
-
-  // Get all tabs in current window
-  const tabs = await chrome.tabs.query({ currentWindow: true });
-  
-  // Get all bookmarks
-  const bookmarkTree = await chrome.bookmarks.getTree();
-  const bookmarks = flattenBookmarks(bookmarkTree);
-
-  // Get cached favicons
-  const { faviconCache = {} } = await chrome.storage.local.get(['faviconCache']);
-
-  // Cache favicons from tabs
-  const newCache = { ...faviconCache };
-  for (const tab of tabs) {
-    if (tab.favIconUrl && tab.url && !tab.favIconUrl.startsWith('chrome://')) {
-      const cacheKey = getFaviconCacheKey(tab.url);
-      newCache[cacheKey] = tab.favIconUrl;
-    }
-  }
-  // Save updated cache (async, don't wait)
-  chrome.storage.local.set({ faviconCache: newCache });
-
-  // Filter and score tabs
-  const matchedTabs = tabs
-    .filter(tab => {
-      const url = (tab.url || '').toLowerCase();
-      const title = (tab.title || '').toLowerCase();
-      return url.includes(q) || title.includes(q);
-    })
-    .map(tab => ({
-      type: 'tab',
-      id: tab.id,
-      title: tab.title || 'Untitled',
-      url: tab.url,
-      host: getHost(tab.url),
-      favIconUrl: tab.favIconUrl || null
-    }));
-
-  // Filter bookmarks - separate URL matches from title-only matches
-  const urlMatchBookmarks = [];
-  const titleOnlyMatchBookmarks = [];
-  
-  for (const bm of bookmarks) {
-    const url = (bm.url || '').toLowerCase();
-    const title = (bm.title || '').toLowerCase();
-    const urlMatches = url.includes(q);
-    const titleMatches = title.includes(q);
-    
-    if (urlMatches || titleMatches) {
-      const host = getHost(bm.url);
-      const cacheKey = getFaviconCacheKey(bm.url);
-      const cachedFavicon = newCache[cacheKey];
-      const item = {
-        type: 'bookmark',
-        id: bm.id,
-        title: bm.title && bm.title.trim() ? bm.title : host,
-        url: bm.url,
-        host: host,
-        favIconUrl: cachedFavicon || `https://www.google.com/s2/favicons?domain=${host}&sz=32`
-      };
-      
-      if (urlMatches) {
-        urlMatchBookmarks.push(item);
-      } else {
-        titleOnlyMatchBookmarks.push(item);
+function loadMru() {
+  if (!mruLoading) {
+    mruLoading = (async () => {
+      const { mru } = await chrome.storage.session.get('mru');
+      if (Array.isArray(mru) && mru.length) {
+        mruIds = mru;
+        return;
       }
-    }
+      const tabs = await chrome.tabs.query({});
+      tabs.sort((a, b) => (b.lastAccessed || 0) - (a.lastAccessed || 0));
+      mruIds = tabs.map(t => t.id);
+      saveMru();
+    })();
   }
+  return mruLoading;
+}
 
-  // Filter actions (include hasSettings in result)
-  const matchedActions = ACTIONS
-    .filter(action => {
-      const titleMatch = action.title.toLowerCase().includes(q);
-      const descMatch = action.description.toLowerCase().includes(q);
-      const keywordMatch = action.keywords.some(kw => kw.includes(q));
-      return titleMatch || descMatch || keywordMatch;
-    })
-    .map(action => ({
-      ...action,
-      hasSettings: action.hasSettings || false
-    }));
+function saveMru() {
+  chrome.storage.session.set({ mru: mruIds.slice(0, 300) });
+}
 
-  // Dedupe: if a bookmark's host has an open tab, filter it from primary bookmarks
-  const openHosts = new Set(matchedTabs.map(t => t.host));
-  const dedupedUrlBookmarks = urlMatchBookmarks.filter(bm => !openHosts.has(bm.host));
-  const dedupedTitleBookmarks = titleOnlyMatchBookmarks.filter(bm => !openHosts.has(bm.host));
+async function touchMru(tabId) {
+  await loadMru();
+  mruIds = [tabId, ...mruIds.filter(id => id !== tabId)];
+  saveMru();
+}
 
-  // Order: URL-matching bookmarks first, then tabs, then title-only bookmarks
+async function forgetMru(tabId) {
+  await loadMru();
+  mruIds = mruIds.filter(id => id !== tabId);
+  saveMru();
+}
+
+chrome.tabs.onActivated.addListener(({ tabId }) => touchMru(tabId));
+chrome.tabs.onRemoved.addListener(tabId => forgetMru(tabId));
+chrome.tabs.onReplaced.addListener(async (addedTabId, removedTabId) => {
+  await loadMru();
+  mruIds = mruIds.map(id => (id === removedTabId ? addedTabId : id));
+  saveMru();
+});
+
+function toTabResult(tab, mruIndex) {
+  const url = tab.url || tab.pendingUrl || '';
   return {
-    bookmarksPrimary: dedupedUrlBookmarks.slice(0, 10),
-    tabs: matchedTabs.slice(0, 10),
-    bookmarksSecondary: dedupedTitleBookmarks.slice(0, 10),
-    actions: matchedActions.slice(0, 5)
+    type: 'tab',
+    id: tab.id,
+    windowId: tab.windowId,
+    title: tab.title || getHost(url) || 'Untitled',
+    url,
+    host: getHost(url),
+    active: !!tab.active,
+    pinned: !!tab.pinned,
+    audible: !!tab.audible,
+    mruIndex
   };
 }
 
-function getFaviconUrl(url) {
+// Tabs of one window, most recently used first (the active tab is always first).
+async function getMruTabs(windowId) {
+  await loadMru();
+  const query = windowId != null ? { windowId } : { lastFocusedWindow: true };
+  const tabs = await chrome.tabs.query(query);
+  const order = new Map(mruIds.map((id, i) => [id, i]));
+  tabs.sort((a, b) => {
+    if (a.active !== b.active) return a.active ? -1 : 1;
+    const ai = order.has(a.id) ? order.get(a.id) : Infinity;
+    const bi = order.has(b.id) ? order.get(b.id) : Infinity;
+    if (ai !== bi) return ai - bi;
+    return (b.lastAccessed || 0) - (a.lastAccessed || 0);
+  });
+  return tabs.map(toTabResult);
+}
+
+// ---------------------------------------------------------------------------
+// Bookmarks (cached, invalidated on any bookmark change)
+// ---------------------------------------------------------------------------
+
+let bookmarkCache = null;
+
+function invalidateBookmarks() {
+  bookmarkCache = null;
+}
+
+for (const event of ['onCreated', 'onRemoved', 'onChanged', 'onMoved', 'onChildrenReordered', 'onImportEnded']) {
+  chrome.bookmarks[event]?.addListener(invalidateBookmarks);
+}
+
+function toBookmarkResult(node, folder) {
+  const host = getHost(node.url);
+  const title = node.title && node.title.trim() ? node.title.trim() : host || node.url;
+  return { type: 'bookmark', id: node.id, title, url: node.url, host, folder };
+}
+
+async function getBookmarks() {
+  if (bookmarkCache) return bookmarkCache;
+  const tree = await chrome.bookmarks.getTree();
+  const all = [];
+  const seen = new Set();
+  const favorites = [];
+
+  const walk = (nodes, folder) => {
+    for (const node of nodes) {
+      if (node.url) {
+        if (seen.has(node.url)) continue;
+        seen.add(node.url);
+        all.push(toBookmarkResult(node, folder));
+      } else if (node.children) {
+        walk(node.children, node.title || folder);
+      }
+    }
+  };
+
+  const roots = tree[0]?.children || [];
+  const bar = roots.find(n => n.folderType === 'bookmarks-bar') || roots.find(n => n.id === '1') || roots[0];
+  for (const node of bar?.children || []) {
+    if (node.url) favorites.push(toBookmarkResult(node, bar.title));
+  }
+  walk(tree, '');
+
+  bookmarkCache = { all, favorites };
+  return bookmarkCache;
+}
+
+// ---------------------------------------------------------------------------
+// Search
+// ---------------------------------------------------------------------------
+
+async function handleSearch({ query }, ctx) {
+  const q = (query || '').trim();
+  if (!q) return { groups: [] };
+
+  const [tabs, { all: bookmarks }] = await Promise.all([getMruTabs(ctx.windowId), getBookmarks()]);
+
+  const tabItems = rank(tabs, q, {
+    limit: LIMITS.tabs,
+    boost: tab => Math.max(0, 6 - tab.mruIndex) // recently used tabs float up
+  });
+  const bookmarkItems = rank(bookmarks, q, { limit: LIMITS.bookmarks });
+  const actionItems = rank(ACTIONS, q, { limit: LIMITS.actions });
+
+  return {
+    groups: [
+      { id: 'tabs', label: 'Tabs', items: tabItems },
+      { id: 'bookmarks', label: 'Bookmarks', items: bookmarkItems },
+      { id: 'actions', label: 'Actions', items: actionItems }
+    ].filter(g => g.items.length)
+  };
+}
+
+// Shown when the palette opens with an empty query.
+async function handleHome(_msg, ctx) {
+  const [tabs, { favorites }] = await Promise.all([getMruTabs(ctx.windowId), getBookmarks()]);
+  const recents = tabs
+    .filter(t => !t.active && t.id !== ctx.tabId && !isBlankTab(t.url))
+    .slice(0, LIMITS.recents);
+  return {
+    groups: [
+      { id: 'recent', label: 'Recent tabs', items: recents },
+      { id: 'favorites', label: 'Favorites', items: favorites.slice(0, LIMITS.favorites) }
+    ].filter(g => g.items.length)
+  };
+}
+
+// ---------------------------------------------------------------------------
+// Opening things
+// ---------------------------------------------------------------------------
+
+async function createTab(url, ctx) {
+  const props = { url };
+  if (ctx.windowId != null) props.windowId = ctx.windowId;
+  if (ctx.tabId != null && ctx.windowId != null) props.openerTabId = ctx.tabId; // places the tab next to the current one
   try {
-    const u = new URL(url);
-    // Use Chrome's internal favicon API
-    return `chrome-extension://${chrome.runtime.id}/_favicon/?pageUrl=${encodeURIComponent(url)}&size=32`;
+    return await chrome.tabs.create(props);
   } catch {
-    return null;
+    return chrome.tabs.create({ url });
   }
 }
 
-async function handleOpenResult(result) {
+async function navigateTo(url, disposition, ctx) {
+  if (disposition === 'currentTab' && ctx.tabId != null) {
+    try {
+      await chrome.tabs.update(ctx.tabId, { url });
+      return;
+    } catch {
+      // fall through to a new tab
+    }
+  }
+  await createTab(url, ctx);
+}
+
+async function handleOpen({ result, disposition = 'newTab', closeSource = false }, ctx) {
+  if (!result) return { success: false };
   if (result.type === 'tab') {
     await chrome.tabs.update(result.id, { active: true });
-  } else {
-    await chrome.tabs.create({ url: result.url });
+    if (result.windowId != null && result.windowId !== ctx.windowId) {
+      await chrome.windows.update(result.windowId, { focused: true });
+    }
+    if (closeSource && ctx.tabId != null && ctx.tabId !== result.id) {
+      chrome.tabs.remove(ctx.tabId).catch(() => {});
+    }
+    return { success: true };
   }
+  await navigateTo(result.url, disposition, ctx);
   return { success: true };
 }
 
-function flattenBookmarks(nodes, results = []) {
-  for (const node of nodes) {
-    if (node.url) {
-      results.push({ id: node.id, title: node.title, url: node.url });
-    }
-    if (node.children) {
-      flattenBookmarks(node.children, results);
-    }
+async function handleNavigate({ query, disposition = 'newTab' }, ctx) {
+  const q = (query || '').trim();
+  if (!q) return { success: false };
+  let url;
+  if (isLikelyUrl(q)) {
+    url = toNavigableUrl(q);
+  } else {
+    const { searchEngine = 'google' } = await chrome.storage.sync.get('searchEngine');
+    url = (SEARCH_ENGINES[searchEngine] || SEARCH_ENGINES.google) + encodeURIComponent(q);
   }
-  return results;
+  await navigateTo(url, disposition, ctx);
+  return { success: true, url };
 }
 
-function getHost(url) {
-  try {
-    return new URL(url).hostname.toLowerCase().replace('www.', '');
-  } catch {
-    return '';
-  }
-}
+// ---------------------------------------------------------------------------
+// Actions
+// ---------------------------------------------------------------------------
 
-function getFaviconCacheKey(url) {
-  // Cache by origin + pathname (without query/hash) for better matching
-  try {
-    const u = new URL(url);
-    // For Google services, include more of the path
-    if (u.hostname.includes('google.com')) {
-      return u.origin + u.pathname.split('/').slice(0, 2).join('/');
-    }
-    return u.origin + u.pathname;
-  } catch {
-    return url;
-  }
-}
-
-async function executeAction(actionId, openSettings = false) {
-  // If openSettings is true, open settings for the action
-  if (openSettings) {
-    await chrome.tabs.create({ url: chrome.runtime.getURL('settings.html') });
-    return { success: true, message: 'Opened settings' };
-  }
-
-  // Check if it's a chrome:// URL action
+async function executeAction({ actionId }, ctx) {
   const action = ACTIONS.find(a => a.id === actionId);
-  if (action?.chromeUrl) {
-    await chrome.tabs.create({ url: action.chromeUrl });
+  if (!action) return { success: false, error: 'Unknown action' };
+  if (action.chromeUrl) {
+    await createTab(action.chromeUrl, ctx);
     return { success: true, message: `Opened ${action.title}` };
   }
-
   switch (actionId) {
     case 'cleanup':
-      return await actionCleanup();
+      return actionCleanup(ctx);
     case 'reset':
-      return await actionReset();
-    case 'settings':
-      // Settings are now handled inline via hasSettings: true
-      return { success: true, message: 'Settings handled inline' };
+      return actionReset(ctx);
     case 'reload-extension':
-      // Reload is now handled via direct message with tab info
-      // This fallback just reloads without reopening
-      chrome.runtime.reload();
+      setTimeout(() => chrome.runtime.reload(), 50);
       return { success: true };
     default:
-      return { success: false, error: 'Unknown action' };
+      return { success: true };
   }
 }
 
-async function actionReset() {
-  // Get configured reset URL
-  const { resetUrl } = await chrome.storage.sync.get(['resetUrl']);
-  const url = resetUrl || 'chrome://newtab';
-
-  // Get all tabs in current window
-  const tabs = await chrome.tabs.query({ currentWindow: true });
-  
-  // Create the home page tab first
-  await chrome.tabs.create({ url });
-  
-  // Close all other tabs
-  const tabIds = tabs.map(t => t.id);
-  if (tabIds.length > 0) {
-    await chrome.tabs.remove(tabIds);
-  }
-
-  return { 
-    success: true, 
-    message: `Closed ${tabIds.length} tabs`
-  };
+async function actionReset(ctx) {
+  const { resetUrl } = await chrome.storage.sync.get('resetUrl');
+  const url = (resetUrl || '').trim() || 'chrome://newtab';
+  const query = ctx.windowId != null ? { windowId: ctx.windowId } : { lastFocusedWindow: true };
+  const tabs = await chrome.tabs.query(query);
+  const created = await chrome.tabs.create(ctx.windowId != null ? { url, windowId: ctx.windowId } : { url });
+  const ids = tabs.map(t => t.id).filter(id => id !== created.id);
+  if (ids.length) await chrome.tabs.remove(ids);
+  return { success: true, message: `Closed ${ids.length} tab${ids.length === 1 ? '' : 's'}` };
 }
 
-async function actionCleanup() {
-  // Get all bookmarks and extract their hosts
-  const bookmarkTree = await chrome.bookmarks.getTree();
-  const bookmarks = flattenBookmarks(bookmarkTree);
-  const bookmarkHosts = new Set(bookmarks.map(bm => getHost(bm.url)).filter(h => h));
+// Close every tab whose site is not bookmarked, and duplicate tabs of bookmarked
+// sites. The current tab is always kept.
+async function actionCleanup(ctx) {
+  const { all } = await getBookmarks();
+  const bookmarkedHosts = new Set(all.map(b => b.host).filter(Boolean));
+  const query = ctx.windowId != null ? { windowId: ctx.windowId } : { lastFocusedWindow: true };
+  const tabs = await chrome.tabs.query(query);
 
-  // Get all tabs in current window
-  const tabs = await chrome.tabs.query({ currentWindow: true });
-  
-  const tabsToClose = [];
+  const toClose = [];
   const keptHosts = new Set();
+  const current = tabs.find(t => t.id === ctx.tabId) || tabs.find(t => t.active);
+  if (current) keptHosts.add(getHost(current.url || current.pendingUrl));
 
   for (const tab of tabs) {
-    const host = getHost(tab.url);
-    
-    // Skip chrome:// and other special pages - don't close them but don't count as "kept"
-    if (!host || tab.url.startsWith('chrome://') || tab.url.startsWith('chrome-extension://')) {
-      continue;
-    }
-
-    // Check if this host has a matching bookmark
-    if (!bookmarkHosts.has(host)) {
-      // No bookmark match - close it
-      tabsToClose.push(tab.id);
-    } else if (keptHosts.has(host)) {
-      // Already kept one tab for this host - close duplicate
-      tabsToClose.push(tab.id);
-    } else {
-      // First tab for this bookmarked host - keep it
-      keptHosts.add(host);
-    }
+    if (tab.id === current?.id) continue;
+    const url = tab.url || tab.pendingUrl || '';
+    const host = getHost(url);
+    if (!host || !/^https?:/.test(url)) continue; // leave chrome:// and friends alone
+    if (!bookmarkedHosts.has(host) || keptHosts.has(host)) toClose.push(tab.id);
+    else keptHosts.add(host);
   }
 
-  // Close the tabs
-  if (tabsToClose.length > 0) {
-    await chrome.tabs.remove(tabsToClose);
-  }
-
-  return { 
-    success: true, 
-    closed: tabsToClose.length,
-    kept: keptHosts.size
-  };
+  if (toClose.length) await chrome.tabs.remove(toClose);
+  return { success: true, closed: toClose.length, kept: tabs.length - toClose.length };
 }
+
+// ---------------------------------------------------------------------------
+// Delivering the palette to the active tab
+// ---------------------------------------------------------------------------
+
+function normalizeUrl(url) {
+  return (url || '').replace(/\/+$/, '');
+}
+
+function isBlankTab(url) {
+  return NEW_TAB_URLS.has(normalizeUrl(url));
+}
+
+function isInjectable(url) {
+  if (!/^(https?|file|ftp):/i.test(url)) return false;
+  return !/^https:\/\/(chromewebstore\.google\.com|chrome\.google\.com\/webstore)/i.test(url);
+}
+
+async function tryMessage(tabId, message) {
+  try {
+    return await chrome.tabs.sendMessage(tabId, message);
+  } catch {
+    return undefined;
+  }
+}
+
+// Sends `message` to the palette in `tab`, injecting it first if needed.
+// Resolves with the palette's response, or undefined when the tab cannot host it.
+async function deliver(tab, message) {
+  const url = tab.url || tab.pendingUrl || '';
+  if (url.startsWith(EXTENSION_ORIGIN)) return tryMessage(tab.id, message);
+  if (!isInjectable(url)) return undefined;
+
+  const response = await tryMessage(tab.id, message);
+  if (response !== undefined) return response;
+
+  try {
+    await chrome.scripting.executeScript({ target: { tabId: tab.id }, files: ['palette.js'] });
+  } catch (error) {
+    console.debug('Arc: cannot inject into', url, error?.message);
+    return undefined;
+  }
+  return tryMessage(tab.id, message);
+}
+
+// Navigating a blank tab in place would leave keyboard focus in the omnibox
+// (Chrome keeps it there for new-tab pages). A freshly created tab with a real
+// URL gets focus, so the blank tab is replaced by a new one in the same spot.
+async function openPalettePage(tab, from) {
+  const url = `${PALETTE_URL}?from=${from}`;
+  const index = from === 'newtab' ? tab.index : tab.index + 1;
+  await chrome.tabs.create({ url, windowId: tab.windowId, index, active: true });
+  if (from === 'newtab') chrome.tabs.remove(tab.id).catch(() => {});
+}
+
+async function openPopup(tab) {
+  if (!chrome.action?.openPopup) return false;
+  try {
+    await chrome.action.openPopup({ windowId: tab.windowId });
+    return true;
+  } catch (error) {
+    console.debug('Arc: openPopup failed', error?.message);
+    return false;
+  }
+}
+
+async function togglePalette(tab) {
+  const url = tab.url || tab.pendingUrl || '';
+  const response = await deliver(tab, { action: 'toggle' });
+  if (response?.shown || response?.closed) return;
+
+  // The page has the palette but keyboard focus is in the omnibox or DevTools,
+  // so keystrokes would never reach it. Use the popup instead.
+  if (response?.reason === 'unfocused') {
+    if (await openPopup(tab)) return;
+    await deliver(tab, { action: 'toggle', force: true });
+    return;
+  }
+
+  // Blank tabs and chrome:// pages cannot host the overlay. The toolbar popup is
+  // the one surface that reliably takes keyboard focus away from the omnibox,
+  // so prefer it; fall back to a palette tab where openPopup is unavailable.
+  if (await openPopup(tab)) return;
+  await openPalettePage(tab, isBlankTab(url) ? 'newtab' : 'tab');
+}
+
+const SHORTCUT_MODIFIERS = [
+  [/ctrl|⌃|control/i, 'Control'],
+  [/alt|option|⌥/i, 'Alt'],
+  [/command|cmd|⌘/i, 'Meta'],
+  [/shift|⇧/i, 'Shift']
+];
+
+async function getSwitchShortcut() {
+  const fallback = { modifiers: ['Control'], key: 'q', label: 'Ctrl+Q' };
+  try {
+    const commands = await chrome.commands.getAll();
+    const shortcut = commands.find(c => c.name === 'quick-switch')?.shortcut;
+    if (!shortcut) return fallback;
+    const modifiers = SHORTCUT_MODIFIERS.filter(([re]) => re.test(shortcut.replace(/MacCtrl/i, 'Ctrl'))).map(([, name]) => name);
+    const key = (shortcut.match(/([a-z0-9])$/i)?.[1] || 'q').toLowerCase();
+    return { modifiers: modifiers.length ? modifiers : fallback.modifiers, key, label: shortcut };
+  } catch {
+    return fallback;
+  }
+}
+
+async function quickSwitch(tab) {
+  const tabs = await getMruTabs(tab.windowId);
+  if (tabs.length < 2) return;
+  const previous = tabs.find(t => !t.active) || tabs[1];
+
+  const shortcut = await getSwitchShortcut();
+  const response = await deliver(tab, { action: 'quick-switch', tabs, shortcut });
+  if (response?.shown) return;
+
+  // No palette available in this tab (chrome:// page, omnibox focused, etc.):
+  // behave like a single tap and jump straight to the previous tab.
+  await chrome.tabs.update(previous.id, { active: true });
+}
+
+async function handleCommand(command, tab) {
+  if (!tab?.id) {
+    [tab] = await chrome.tabs.query({ active: true, lastFocusedWindow: true });
+  }
+  if (!tab?.id) return;
+  if (command === 'toggle-palette') await togglePalette(tab);
+  else if (command === 'quick-switch') await quickSwitch(tab);
+}
+
+chrome.commands.onCommand.addListener((command, tab) => {
+  handleCommand(command, tab).catch(error => console.warn('Arc:', command, error));
+});
+
+// ---------------------------------------------------------------------------
+// Messages from the palette UI
+// ---------------------------------------------------------------------------
+
+const HANDLERS = {
+  search: handleSearch,
+  home: handleHome,
+  open: handleOpen,
+  navigate: handleNavigate,
+  executeAction,
+  mruTabs: (_msg, ctx) => getMruTabs(ctx.windowId),
+  getCommands: () => chrome.commands.getAll(),
+  openShortcuts: (_msg, ctx) => createTab('chrome://extensions/shortcuts', ctx),
+  closeSelf: async ({ replaceWith }, ctx) => {
+    if (ctx.tabId == null) return { success: false };
+    if (replaceWith) await chrome.tabs.update(ctx.tabId, { url: replaceWith });
+    else await chrome.tabs.remove(ctx.tabId);
+    return { success: true };
+  },
+  reload: () => {
+    setTimeout(() => chrome.runtime.reload(), 50);
+    return { success: true };
+  }
+};
+
+chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
+  const handler = HANDLERS[message?.action];
+  if (!handler) return false;
+  const ctx = {
+    tabId: message.ctx?.tabId ?? sender.tab?.id,
+    windowId: message.ctx?.windowId ?? sender.tab?.windowId
+  };
+  Promise.resolve()
+    .then(() => handler(message, ctx))
+    .then(result => sendResponse(result ?? null))
+    .catch(error => {
+      console.warn('Arc:', message.action, error);
+      sendResponse({ success: false, error: String(error?.message || error) });
+    });
+  return true;
+});
+
+// Warm the caches so the first palette open is instant.
+loadMru();
+getBookmarks().catch(() => {});

@@ -14,7 +14,7 @@ const NEW_TAB_URLS = new Set([
   'edge://newtab'
 ]);
 
-const LIMITS = { tabs: 10, bookmarks: 10, actions: 5, recents: 5, favorites: 8 };
+const LIMITS = { tabs: 10, bookmarks: 10, actions: 5, closed: 5, history: 6, recents: 5, favorites: 8, homeClosed: 3 };
 
 const SEARCH_ENGINES = {
   google: 'https://www.google.com/search?q=',
@@ -199,6 +199,75 @@ async function getBookmarks() {
 }
 
 // ---------------------------------------------------------------------------
+// Recently closed tabs and browsing history
+// ---------------------------------------------------------------------------
+
+function isSearchableUrl(url) {
+  return /^(https?|file):/i.test(url) && !url.startsWith(EXTENSION_ORIGIN) && !isBlankTab(url);
+}
+
+// Tabs the user closed recently, newest first. Tabs inside a closed window are
+// listed individually so any of them can be brought back on its own.
+async function getRecentlyClosed() {
+  if (!chrome.sessions) return [];
+  let sessions;
+  try {
+    sessions = await chrome.sessions.getRecentlyClosed({ maxResults: 25 });
+  } catch {
+    return [];
+  }
+  const items = [];
+  const seen = new Set();
+  for (const session of sessions) {
+    const tabs = session.tab ? [session.tab] : session.window?.tabs || [];
+    for (const tab of tabs) {
+      const url = tab.url || '';
+      if (!tab.sessionId || !isSearchableUrl(url) || seen.has(url)) continue;
+      seen.add(url);
+      items.push({
+        type: 'closed',
+        id: tab.sessionId,
+        title: (tab.title || '').trim() || getHost(url) || url,
+        url,
+        host: getHost(url),
+        closedAt: (session.lastModified || 0) * 1000,
+        closedIndex: items.length
+      });
+    }
+  }
+  return items;
+}
+
+async function getHistory(query) {
+  if (!chrome.history) return [];
+  let entries;
+  try {
+    // startTime defaults to the last 24 hours; we want everything.
+    entries = await chrome.history.search({ text: query, maxResults: 80, startTime: 0 });
+  } catch {
+    return [];
+  }
+  return entries
+    .filter(entry => isSearchableUrl(entry.url || ''))
+    .map(entry => ({
+      type: 'history',
+      id: entry.id,
+      title: (entry.title || '').trim() || getHost(entry.url) || entry.url,
+      url: entry.url,
+      host: getHost(entry.url),
+      visitCount: entry.visitCount || 0,
+      lastVisitTime: entry.lastVisitTime || 0
+    }));
+}
+
+// Often-visited and recently visited pages float up.
+function historyBoost(entry) {
+  const age = Date.now() - entry.lastVisitTime;
+  const recency = age < 86400000 ? 4 : age < 7 * 86400000 ? 2 : 0;
+  return Math.min(8, Math.log2(entry.visitCount + 1) * 1.5) + recency;
+}
+
+// ---------------------------------------------------------------------------
 // Search
 // ---------------------------------------------------------------------------
 
@@ -206,7 +275,12 @@ async function handleSearch({ query }, ctx) {
   const q = (query || '').trim();
   if (!q) return { groups: [] };
 
-  const [tabs, { all: bookmarks }] = await Promise.all([getMruTabs(ctx.windowId), getBookmarks()]);
+  const [tabs, { all: bookmarks }, closed, history] = await Promise.all([
+    getMruTabs(ctx.windowId),
+    getBookmarks(),
+    getRecentlyClosed(),
+    getHistory(q)
+  ]);
 
   const tabItems = rank(tabs, q, {
     limit: LIMITS.tabs,
@@ -214,26 +288,44 @@ async function handleSearch({ query }, ctx) {
   });
   const bookmarkItems = rank(bookmarks, q, { limit: LIMITS.bookmarks });
   const actionItems = rank(ACTIONS, q, { limit: LIMITS.actions });
+  const closedItems = rank(closed, q, {
+    limit: LIMITS.closed,
+    boost: tab => Math.max(0, 5 - tab.closedIndex) // the tab closed last is the likely one
+  });
+
+  // History only adds pages that are not already on screen as a tab, bookmark or
+  // closed tab. Open tabs of any window count, since the tab list covers them.
+  const shown = new Set(
+    [...tabs, ...bookmarkItems, ...closedItems].map(item => normalizeUrl(item.url))
+  );
+  const historyItems = rank(
+    history.filter(entry => !shown.has(normalizeUrl(entry.url))),
+    q,
+    { limit: LIMITS.history, boost: historyBoost }
+  );
 
   return {
     groups: [
       { id: 'tabs', label: 'Tabs', items: tabItems },
       { id: 'bookmarks', label: 'Bookmarks', items: bookmarkItems },
-      { id: 'actions', label: 'Actions', items: actionItems }
+      { id: 'actions', label: 'Actions', items: actionItems },
+      { id: 'closed', label: 'Recently closed', items: closedItems },
+      { id: 'history', label: 'History', items: historyItems }
     ].filter(g => g.items.length)
   };
 }
 
 // Shown when the palette opens with an empty query.
 async function handleHome(_msg, ctx) {
-  const [tabs, { favorites }] = await Promise.all([getMruTabs(ctx.windowId), getBookmarks()]);
+  const [tabs, { favorites }, closed] = await Promise.all([getMruTabs(ctx.windowId), getBookmarks(), getRecentlyClosed()]);
   const recents = tabs
     .filter(t => !t.active && t.id !== ctx.tabId && !isBlankTab(t.url))
     .slice(0, LIMITS.recents);
   return {
     groups: [
       { id: 'recent', label: 'Recent tabs', items: recents },
-      { id: 'favorites', label: 'Favorites', items: favorites.slice(0, LIMITS.favorites) }
+      { id: 'favorites', label: 'Favorites', items: favorites.slice(0, LIMITS.favorites) },
+      { id: 'closed', label: 'Recently closed', items: closed.slice(0, LIMITS.homeClosed) }
     ].filter(g => g.items.length)
   };
 }
@@ -277,8 +369,34 @@ async function handleOpen({ result, disposition = 'newTab', closeSource = false 
     }
     return { success: true };
   }
+  if (result.type === 'closed') return restoreClosed(result, disposition, closeSource, ctx);
   await navigateTo(result.url, disposition, ctx);
   return { success: true };
+}
+
+// Bring back a closed tab with its history intact. Chrome puts it in the window it
+// came from when that window still exists, so focus follows it. If the session
+// entry is gone (another restore, or Chrome pruned it) fall back to a fresh tab.
+async function restoreClosed(result, disposition, closeSource, ctx) {
+  let restored = null;
+  try {
+    restored = await chrome.sessions.restore(result.id);
+  } catch {
+    restored = null;
+  }
+  const tab = restored?.tab || restored?.window?.tabs?.find(t => t.active) || restored?.window?.tabs?.[0];
+  if (!tab) {
+    await navigateTo(result.url, disposition, ctx);
+    return { success: true, restored: false };
+  }
+  await chrome.tabs.update(tab.id, { active: true }).catch(() => {});
+  if (tab.windowId != null && tab.windowId !== ctx.windowId) {
+    await chrome.windows.update(tab.windowId, { focused: true }).catch(() => {});
+  }
+  if (closeSource && ctx.tabId != null && ctx.tabId !== tab.id) {
+    chrome.tabs.remove(ctx.tabId).catch(() => {});
+  }
+  return { success: true, restored: true };
 }
 
 async function handleNavigate({ query, disposition = 'newTab' }, ctx) {

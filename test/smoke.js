@@ -42,6 +42,8 @@ const PAGES = {
   '/a': ['Alpha Page', ''],
   '/b': ['Bravo Page', ''],
   '/c': ['Charlie Page', ''],
+  '/d': ['Delta Page', ''],
+  '/e': ['Echo Page', ''],
   '/csp': ['Strict CSP Page', "default-src 'self'; img-src 'self'; style-src 'self'"]
 };
 
@@ -85,6 +87,10 @@ const PALETTE_STATE = () => {
     subtitle: r.querySelector('.arc-subtitle')?.textContent,
     badge: r.querySelector('.arc-badge')?.textContent,
     selected: r.classList.contains('is-selected'),
+    num: (() => {
+      const num = r.querySelector('.arc-num');
+      return num && getComputedStyle(num).display !== 'none' ? num.textContent : null;
+    })(),
     iconOk: (() => {
       const img = r.querySelector('img.arc-favicon');
       return img ? img.complete && img.naturalWidth > 0 : null;
@@ -93,6 +99,7 @@ const PALETTE_STATE = () => {
   return {
     open: !!root.querySelector('.arc-root.is-open'),
     switching: !!root.querySelector('.arc-panel.is-switch'),
+    numbered: !!root.querySelector('.arc-scope.is-numbered'),
     inputFocused: root.activeElement === root.querySelector('.arc-input'),
     labels: [...root.querySelectorAll('.arc-group-label')].map(l => l.textContent),
     rows,
@@ -269,6 +276,63 @@ async function main() {
       const after = await worker.evaluate(id => getMruTabs(id).then(t => t.map(x => x.title)), tabA.windowId);
       assert.deepEqual(after, before);
       assert.deepEqual(after.slice(0, 2), ['Alpha Page', 'Charlie Page']);
+    });
+
+    check('hold the jump modifier to number the rows, tap a digit to jump', async () => {
+      const modifier = process.platform === 'darwin' ? 'Meta' : 'Control';
+      await pageA.bringToFront();
+      await pageA.focus('#field');
+      await command('toggle-palette', tabA.id);
+      const before = await waitFor(() => pageA.evaluate(PALETTE_STATE).then(s => s?.open && s.rows.length >= 2 ? s : null), 'palette open on A');
+      assert.equal(before.numbered, false);
+      assert.ok(before.rows.every(r => r.num === null), 'numbers hidden until the modifier is held');
+      assert.deepEqual(before.rows.slice(0, 2).map(r => r.title), ['Charlie Page', 'Bravo Page']);
+
+      await pageA.keyboard.down(modifier);
+      const held = await waitFor(() => pageA.evaluate(PALETTE_STATE).then(s => s?.numbered ? s : null), 'rows numbered while held');
+      assert.ok(/1$/.test(held.rows[0].num) && /2$/.test(held.rows[1].num), `numbers shown (${held.rows[0].num}, ${held.rows[1].num})`);
+      assert.ok(/jump/.test(held.footer), 'footer explains the jump keys');
+
+      await pageA.keyboard.press('2');
+      await waitFor(async () => (await activeTab()).id === tabB.id, 'jumped to the second row (Bravo)');
+      await pageA.keyboard.up(modifier);
+      assert.equal((await pageA.evaluate(PALETTE_STATE)).open, false, 'palette closed after the jump');
+    });
+
+    check('recently closed and history groups: restore a closed tab on Enter', async () => {
+      const pageD = await browser.newPage();
+      await pageD.goto(`${origin}/d`);
+      await pageD.goto(`${origin}/e`);
+      await sleep(200);
+      await pageD.close(); // Echo is now recently closed; Delta lives only in history
+      await sleep(300);
+
+      await activate(tabA.id);
+      await pageA.bringToFront();
+      await pageA.focus('#field');
+      await command('toggle-palette', tabA.id);
+      await waitFor(() => pageA.evaluate(PALETTE_STATE).then(s => s?.open ? s : null), 'palette open on A');
+
+      await pageA.keyboard.type('delta');
+      const history = await waitFor(() => pageA.evaluate(PALETTE_STATE).then(s => s?.rows[0]?.title === 'Delta Page' ? s : null), 'history result');
+      assert.deepEqual(history.labels, ['History']);
+      assert.equal(history.rows[0].badge, 'History');
+
+      await pageA.keyboard.press('Escape'); // clears the query
+      await pageA.keyboard.type('echo');
+      const closed = await waitFor(() => pageA.evaluate(PALETTE_STATE).then(s => s?.rows[0]?.title === 'Echo Page' ? s : null), 'closed tab result');
+      assert.deepEqual(closed.labels, ['Recently closed']);
+      assert.equal(closed.rows[0].badge, 'Closed');
+      assert.ok(/reopen/.test(closed.footer), 'footer says reopen');
+
+      await pageA.keyboard.press('Enter');
+      const restored = await waitFor(async () => {
+        const t = await activeTab();
+        return t.url === `${origin}/e` ? t : null;
+      }, 'closed tab restored and focused');
+      assert.notEqual(restored.id, tabA.id, 'restored into its own tab');
+      await worker.evaluate(id => chrome.tabs.remove(id), restored.id);
+      await sleep(100);
     });
 
     check('new tab: palette opens in the popup (or a palette tab) and Enter switches', async () => {

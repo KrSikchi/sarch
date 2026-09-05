@@ -44,6 +44,11 @@
     return BLANK_TAB_URLS.has((url || '').replace(/\/+$/, ''));
   }
   const IS_MAC = /Mac|iPhone|iPad/.test(navigator.platform);
+  // Hold this key and the first nine results show a number; tap it to jump there.
+  // Super/Windows is owned by the OS, so it is Ctrl everywhere but the Mac.
+  const JUMP_MODIFIER = IS_MAC ? 'Meta' : 'Control';
+  const JUMP_GLYPH = IS_MAC ? '⌘' : 'ctrl';
+  const JUMP_COUNT = 9;
 
   const TEMPLATE = `
     <div class="arc-root">
@@ -51,7 +56,7 @@
       <div class="arc-panel" role="dialog" aria-label="Arc command palette">
         <div class="arc-search">
           <svg class="arc-search-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="11" cy="11" r="7"></circle><path d="M20 20l-3.5-3.5"></path></svg>
-          <input class="arc-input" type="text" placeholder="Search tabs, bookmarks and actions" autocomplete="off" autocorrect="off" autocapitalize="off" spellcheck="false" aria-label="Search tabs, bookmarks and actions">
+          <input class="arc-input" type="text" placeholder="Search tabs, bookmarks, history and actions" autocomplete="off" autocorrect="off" autocapitalize="off" spellcheck="false" aria-label="Search tabs, bookmarks, history and actions">
           <button class="arc-clear" type="button" aria-label="Clear search" tabindex="-1"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><path d="M18 6L6 18M6 6l12 12"></path></svg></button>
         </div>
         <div class="arc-banner" hidden></div>
@@ -69,6 +74,7 @@
     items: [],
     selected: 0,
     keyboardMode: true,
+    numbered: false, // the jump modifier is held: rows show their number
     seq: 0,
     missingShortcuts: [],
     settings: { ...DEFAULT_SETTINGS },
@@ -231,7 +237,11 @@
       onKeyDown(event);
       event.stopPropagation();
     });
-    listen(scope, 'keyup', event => event.stopPropagation());
+    listen(scope, 'keyup', event => {
+      if (!event.getModifierState(JUMP_MODIFIER)) setNumbered(false);
+      event.stopPropagation();
+    });
+    listen(window, 'blur', () => setNumbered(false));
     listen(scope, 'keypress', event => event.stopPropagation());
 
     colorScheme.addEventListener('change', applyTheme);
@@ -282,6 +292,7 @@
     if (!state.open) return;
     state.open = false;
     endSwitch();
+    setNumbered(false);
     dom.root.classList.remove('is-open');
     dom.input.blur();
     if (MODE === 'overlay' && state.restoreFocus && typeof state.restoreFocus.focus === 'function') {
@@ -391,6 +402,11 @@
     row.dataset.index = index;
     row.setAttribute('role', 'option');
 
+    if (index < JUMP_COUNT) {
+      row.classList.add('has-num');
+      row.append(el('kbd', 'arc-num', `${IS_MAC ? JUMP_GLYPH : ''}${index + 1}`));
+    }
+
     if (item.type === 'action') {
       row.append(el('span', 'arc-icon', item.icon));
     } else if (item.url) {
@@ -416,6 +432,10 @@
       row.append(el('span', 'arc-badge arc-badge-tab', item.active ? 'Current' : 'Tab'));
     } else if (item.type === 'bookmark') {
       row.append(el('span', 'arc-badge arc-badge-bookmark', '★'));
+    } else if (item.type === 'closed') {
+      row.append(el('span', 'arc-badge arc-badge-closed', 'Closed'));
+    } else if (item.type === 'history') {
+      row.append(el('span', 'arc-badge arc-badge-history', 'History'));
     } else {
       row.append(el('span', 'arc-badge arc-badge-action', 'Action'));
     }
@@ -504,11 +524,12 @@
       parts.push(hint('↵', 'save'), hint('esc', 'cancel'));
     } else {
       const item = state.items[state.selected];
-      if (state.items.length > 1) parts.push(hint('↑↓', 'navigate'));
+      if (state.numbered && state.items.length) parts.push(hint(`${JUMP_GLYPH}1-${Math.min(JUMP_COUNT, state.items.length)}`, 'jump'));
+      else if (state.items.length > 1) parts.push(hint('↑↓', 'navigate'));
       if (item) {
-        parts.push(hint('↵', item.type === 'tab' ? 'switch' : item.type === 'action' ? 'run' : 'open'));
-        if (item.type === 'bookmark' && MODE === 'overlay') parts.push(hint('⇧↵', 'open here'));
-        if (item.type === 'bookmark' && replacesSource()) parts.push(hint('⇧↵', 'new tab'));
+        parts.push(hint('↵', item.type === 'tab' ? 'switch' : item.type === 'action' ? 'run' : item.type === 'closed' ? 'reopen' : 'open'));
+        if (opensUrl(item) && MODE === 'overlay') parts.push(hint('⇧↵', 'open here'));
+        if (opensUrl(item) && replacesSource()) parts.push(hint('⇧↵', 'new tab'));
         if (item.type === 'action' && item.hasSettings) parts.push(hint('⇥', 'settings'));
       } else if (state.query) {
         parts.push(hint('↵', 'open or search'));
@@ -528,6 +549,13 @@
     if (state.keyboardMode === enabled) return;
     state.keyboardMode = enabled;
     dom.scope.classList.toggle('is-keyboard', enabled);
+  }
+
+  function setNumbered(enabled) {
+    if (state.numbered === enabled || !dom.scope) return;
+    state.numbered = enabled;
+    dom.scope.classList.toggle('is-numbered', enabled);
+    if (state.view === 'list') renderFooter();
   }
 
   function toast(message) {
@@ -590,6 +618,11 @@
     finish();
   }
 
+  // Bookmarks and history entries load a URL; tabs and closed tabs are switched to.
+  function opensUrl(item) {
+    return item.type === 'bookmark' || item.type === 'history';
+  }
+
   // Does picking a tab result close the tab the palette was opened from?
   function replacesSource() {
     return MODE === 'page' || (MODE === 'popup' && state.blankSource);
@@ -620,7 +653,7 @@
       action: 'open',
       result: item,
       disposition: dispositionFor(alternate),
-      closeSource: replacesSource() && item.type === 'tab'
+      closeSource: replacesSource() && (item.type === 'tab' || item.type === 'closed')
     });
     finish();
   }
@@ -677,6 +710,19 @@
         event.preventDefault();
         exitSettings();
       }
+      return;
+    }
+
+    // Hold ⌘ (Ctrl elsewhere) to number the rows, tap a digit to jump straight there.
+    const jumpHeld = event.getModifierState(JUMP_MODIFIER);
+    if (event.key === JUMP_MODIFIER) {
+      setNumbered(true);
+    } else if (!jumpHeld) {
+      setNumbered(false);
+    } else if (/^[1-9]$/.test(event.key) && !event.altKey && !event.shiftKey) {
+      event.preventDefault();
+      const index = Number(event.key) - 1;
+      if (index < state.items.length) activate(index);
       return;
     }
 

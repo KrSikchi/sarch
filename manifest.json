@@ -10,7 +10,9 @@
     "activeTab",
     "scripting",
     "favicon",
-    "storage"
+    "storage",
+    "history",
+    "sessions"
   ],
   "background": {
     "service_worker": "background.js"

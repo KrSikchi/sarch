@@ -10,8 +10,10 @@ No build step, no dependencies, no analytics. Six files.
 
 `Cmd+Shift+K` (Mac) / `Ctrl+Shift+K` (Windows, Linux)
 
-- Open it with nothing typed and you get your **recent tabs** and **favorites** (the bookmarks bar), so the most common jumps are one keystroke away.
-- Type to search **open tabs, all bookmarks and actions**. Results are grouped in that order, ranked by how well they match, with matched text highlighted.
+- Open it with nothing typed and you get your **recent tabs**, **favorites** (the bookmarks bar) and the last few **recently closed** tabs, so the most common jumps are one keystroke away.
+- Type to search **open tabs, all bookmarks, actions, recently closed tabs and history**. Results are grouped in that order, ranked by how well they match, with matched text highlighted. History only lists pages that are not already shown as a tab, bookmark or closed tab.
+- Picking a **recently closed** tab restores it with its back/forward history, in the window it came from.
+- Hold **`⌘`** (`Ctrl` on Windows and Linux) and the first nine results show a number in place of their icon. Tap the digit to jump straight to that result without arrowing.
 - A site that is both open and bookmarked shows up twice: the tab (jump to it) and the bookmark (open a fresh copy).
 - Abbreviations work: `gcal` finds "Google Calendar".
 - No match? `Enter` opens the text as a URL if it looks like one, otherwise searches with your chosen engine.
@@ -21,7 +23,8 @@ No build step, no dependencies, no analytics. Six files.
 | Key | Action |
 |-----|--------|
 | `↑` `↓` / `Tab` `⇧Tab` / `Ctrl+N` `Ctrl+P` | Move selection |
-| `Enter` | Switch to tab, open bookmark, run action |
+| `Enter` | Switch to tab, open bookmark or history entry, reopen closed tab, run action |
+| `⌘1`–`⌘9` (`Ctrl+1`–`Ctrl+9` elsewhere) | Jump to that result. Hold the modifier to see the numbers |
 | `⇧Enter` | Open bookmark in the current tab instead of a new one |
 | `Tab` on an action with settings | Open its settings |
 | `Esc` | Clear the query, then close |

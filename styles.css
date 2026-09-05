@@ -21,6 +21,10 @@
   --arc-bookmark-bg: rgba(251, 191, 36, 0.2);
   --arc-action: #a855f7;
   --arc-action-bg: rgba(168, 85, 247, 0.2);
+  --arc-closed: #34d399;
+  --arc-closed-bg: rgba(52, 211, 153, 0.18);
+  --arc-history: #9ca3af;
+  --arc-history-bg: rgba(156, 163, 175, 0.16);
   --arc-warning: #fbbf24;
   --arc-warning-bg: rgba(251, 191, 36, 0.1);
   --arc-danger: #f87171;
@@ -62,6 +66,10 @@
   --arc-bookmark-bg: rgba(245, 158, 11, 0.16);
   --arc-action: #6d28d9;
   --arc-action-bg: rgba(124, 58, 237, 0.1);
+  --arc-closed: #047857;
+  --arc-closed-bg: rgba(16, 185, 129, 0.12);
+  --arc-history: #52525b;
+  --arc-history-bg: rgba(82, 82, 91, 0.1);
   --arc-warning: #b45309;
   --arc-warning-bg: rgba(245, 158, 11, 0.12);
   --arc-shadow: 0 24px 64px -16px rgba(0, 0, 0, 0.35), 0 0 0 1px var(--arc-border);
@@ -346,6 +354,40 @@
   height: 16px;
 }
 
+/* Hold ⌘ (Ctrl elsewhere): the first nine rows swap their icon for a number key. */
+.arc-num {
+  display: none;
+  align-items: center;
+  justify-content: center;
+  width: 22px;
+  height: 22px;
+  flex: none;
+  border-radius: 5px;
+  background: var(--arc-kbd-bg);
+  box-shadow: inset 0 -1px 0 var(--arc-border-strong);
+  font-family: inherit;
+  font-size: 10px;
+  font-weight: 600;
+  letter-spacing: -0.03em;
+  color: color-mix(in srgb, var(--arc-text) 55%, var(--arc-text-muted));
+  user-select: none;
+}
+
+.arc-scope.is-numbered .arc-row.has-num .arc-num {
+  display: flex;
+}
+
+.arc-scope.is-numbered .arc-row.has-num .arc-favicon,
+.arc-scope.is-numbered .arc-row.has-num .arc-icon {
+  display: none;
+}
+
+.arc-scope.is-numbered .arc-row.is-selected .arc-num {
+  color: var(--arc-text);
+  background: var(--arc-accent);
+  box-shadow: none;
+}
+
 .arc-text {
   flex: 1;
   min-width: 0;
@@ -408,6 +450,16 @@
 .arc-badge-action {
   color: var(--arc-action);
   background: var(--arc-action-bg);
+}
+
+.arc-badge-closed {
+  color: var(--arc-closed);
+  background: var(--arc-closed-bg);
+}
+
+.arc-badge-history {
+  color: var(--arc-history);
+  background: var(--arc-history-bg);
 }
 
 .arc-empty {

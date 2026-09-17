@@ -186,6 +186,32 @@ async function main() {
     await sleep(100);
     console.log('Setup complete, running checks...');
 
+    check('a webpage without document focus still opens the centered overlay, not the popup', async () => {
+      await pageC.bringToFront();
+      await worker.evaluate(id => chrome.scripting.executeScript({
+        target: { tabId: id },
+        func: () => Object.defineProperty(document, 'hasFocus', { configurable: true, value: () => false })
+      }), tabC.id);
+      try {
+        await command('toggle-palette', tabC.id);
+        await waitFor(() => pageC.evaluate(PALETTE_STATE).then(s => s?.open && s.inputFocused), 'overlay on unfocused document');
+        const layout = await pageC.evaluate(() => {
+          const root = document.querySelector('arc-palette').shadowRoot;
+          const rect = root.querySelector('.arc-panel').getBoundingClientRect();
+          return { mode: root.querySelector('.arc-scope').dataset.mode, center: rect.x + rect.width / 2, viewport: innerWidth };
+        });
+        assert.equal(layout.mode, 'overlay');
+        assert.ok(Math.abs(layout.center - layout.viewport / 2) < 2, 'palette stays centered in the webpage');
+        assert.ok(!browser.targets().some(t => t.url() === `chrome-extension://${extensionId}/popup.html`), 'no toolbar popup');
+        await pageC.keyboard.type('alpha');
+        await waitFor(() => pageC.evaluate(PALETTE_STATE).then(s => s?.rows[0]?.title === 'Alpha Page'), 'overlay accepts typing');
+        await pageC.keyboard.press('Escape');
+        await pageC.keyboard.press('Escape');
+      } finally {
+        await worker.evaluate(id => chrome.scripting.executeScript({ target: { tabId: id }, func: () => { delete document.hasFocus; } }), tabC.id);
+      }
+    });
+
     check('palette opens on a web page with recent tabs in MRU order', async () => {
       await pageC.bringToFront();
       await pageC.focus('#field');
@@ -391,6 +417,173 @@ async function main() {
         const targets = browser.targets().map(t => t.url());
         return targets.some(u => u.startsWith(`chrome-extension://${extensionId}/popup.html`) || u.startsWith(`chrome-extension://${extensionId}/palette.html?from=tab`));
       }, 'popup or palette tab opened');
+    });
+
+    let featurePage;
+    let featureWindow;
+    let featureTabs;
+    let workspaceId;
+    const searchFor = async query => {
+      await featurePage.$eval('.arc-input', (input, value) => {
+        input.focus();
+        input.value = value;
+        input.dispatchEvent(new Event('input', { bubbles: true }));
+      }, query);
+    };
+    const titles = () => featurePage.$$eval('.arc-row .arc-title', nodes => nodes.map(n => n.textContent));
+    const chooseAction = async title => {
+      const index = await featurePage.$$eval('.arc-row .arc-title', (nodes, title) => nodes.findIndex(n => n.textContent === title), title);
+      assert.ok(index >= 0, `action exists: ${title}`);
+      await featurePage.click(`.arc-row[data-index="${index}"]`);
+    };
+
+    check('scope picker, nine-result cap and empty scoped searches', async () => {
+      featureWindow = await worker.evaluate(async origin => {
+        const window = await chrome.windows.create({ url: [origin + '/a', origin + '/b'] });
+        await chrome.tabs.update(window.tabs[0].id, { pinned: true, muted: true });
+        return window;
+      }, origin);
+      featureTabs = featureWindow.tabs;
+      const url = `chrome-extension://${extensionId}/palette.html?features=1`;
+      await worker.evaluate((windowId, url) => chrome.tabs.create({ windowId, url }), featureWindow.id, url);
+      const target = await browser.waitForTarget(t => t.url() === url);
+      featurePage = await target.page();
+      await featurePage.waitForSelector('.arc-root.is-open');
+      await searchFor('@wor');
+      await waitFor(async () => (await titles())[0] === '@workspaces', 'scope suggestion');
+      await featurePage.keyboard.press('Enter');
+      await waitFor(async () => (await titles())[0] === 'Save Workspace', 'scope selected');
+      await worker.evaluate(async origin => {
+        for (let i = 0; i < 12; i++) await chrome.bookmarks.create({ title: `Limit Fixture ${i}`, url: `${origin}/limit/${i}` });
+        await chrome.history.addUrl({ url: origin + '/b' });
+      }, origin);
+      await searchFor('@bookmarks limit fixture');
+      await waitFor(async () => (await titles()).length === 9, 'nine scoped results');
+      const modifier = process.platform === 'darwin' ? 'Meta' : 'Control';
+      await featurePage.keyboard.down(modifier);
+      assert.equal(await featurePage.$$eval('.arc-num', nodes => nodes.length), 9);
+      await featurePage.keyboard.up(modifier);
+      await searchFor('limit fixture');
+      await waitFor(async () => (await titles()).length === 9, 'nine unscoped results');
+      await searchFor('@history bravo');
+      await waitFor(async () => (await titles()).includes('Bravo Page'), 'history scope includes an open bookmarked page');
+      await searchFor('@tabs missing-unique-result');
+      await featurePage.waitForSelector('.arc-empty');
+      const before = await worker.evaluate(() => chrome.tabs.query({}).then(t => t.length));
+      await featurePage.keyboard.press('Enter');
+      await sleep(100);
+      assert.equal(await worker.evaluate(() => chrome.tabs.query({}).then(t => t.length)), before);
+      assert.ok(await featurePage.$('.arc-root.is-open'));
+    });
+
+    check('result actions support keyboard/back, live pin and mute state, mouse and URL copy', async () => {
+      await searchFor('@tabs alpha');
+      await waitFor(async () => (await titles())[0] === 'Alpha Page', 'tab found');
+      await featurePage.keyboard.press('ArrowRight');
+      await waitFor(async () => (await titles())[0] === 'Unpin tab', 'tab action menu');
+      await featurePage.keyboard.press('ArrowLeft');
+      assert.equal(await featurePage.$eval('.arc-input', input => input.value), '@tabs alpha');
+      await featurePage.keyboard.press('ArrowRight');
+      await waitFor(async () => (await titles())[0] === 'Unpin tab', 'menu reopened');
+      await featurePage.keyboard.press('Enter');
+      await waitFor(async () => (await titles())[0] === 'Alpha Page', 'back after unpin');
+      assert.equal(await worker.evaluate(id => chrome.tabs.get(id).then(t => t.pinned), featureTabs[0].id), false);
+      await featurePage.click('.arc-row-actions');
+      await waitFor(async () => (await titles()).includes('Unmute tab'), 'mouse opens menu');
+      await chooseAction('Unmute tab');
+      await waitFor(async () => (await titles())[0] === 'Alpha Page', 'back after unmute');
+      assert.equal(await worker.evaluate(id => chrome.tabs.get(id).then(t => t.mutedInfo.muted), featureTabs[0].id), false);
+      // Keep this automated test from changing the user's system clipboard.
+      await featurePage.evaluate(() => { navigator.clipboard.writeText = async value => { window.copiedUrl = value; }; });
+      await featurePage.keyboard.press('ArrowRight');
+      await waitFor(async () => (await titles()).includes('Copy URL'), 'copy action available');
+      await chooseAction('Copy URL');
+      await waitFor(async () => (await titles())[0] === 'Alpha Page', 'back after copy');
+      assert.equal(await featurePage.evaluate(() => window.copiedUrl), origin + '/a');
+    });
+
+    check('workspace shortcut opens the scope from a search and an action menu', async () => {
+      await searchFor('@tabs alpha');
+      await waitFor(async () => (await titles())[0] === 'Alpha Page', 'tab found');
+      await featurePage.keyboard.down('Alt');
+      await featurePage.keyboard.press('KeyW');
+      await featurePage.keyboard.up('Alt');
+      await waitFor(async () => (await titles())[0] === 'Save Workspace', 'workspace shortcut from search');
+      assert.equal(await featurePage.$eval('.arc-input', input => input.value), '@workspaces ');
+      await searchFor('@tabs alpha');
+      await waitFor(async () => (await titles())[0] === 'Alpha Page', 'tab found again');
+      await featurePage.keyboard.press('ArrowRight');
+      await waitFor(async () => (await titles()).includes('Copy URL'), 'action menu open');
+      // macOS reports a character such as ∑ for Option+W; the key code stays KeyW.
+      await featurePage.$eval('.arc-input', input => input.dispatchEvent(new KeyboardEvent('keydown', {
+        key: '∑', code: 'KeyW', altKey: true, bubbles: true, cancelable: true
+      })));
+      await waitFor(async () => (await titles())[0] === 'Save Workspace', 'workspace shortcut from action menu');
+      assert.equal(await featurePage.$eval('.arc-input', input => input.readOnly), false);
+    });
+
+    check('save, rename and restore a workspace through the palette', async () => {
+      await worker.evaluate(id => chrome.tabs.update(id, { pinned: true, muted: true }), featureTabs[0].id);
+      await searchFor('@workspaces');
+      await waitFor(async () => (await titles())[0] === 'Save Workspace', 'save command');
+      await featurePage.keyboard.press('Enter');
+      await featurePage.waitForSelector('input[name="workspaceName"]');
+      await featurePage.keyboard.type('Morning');
+      await featurePage.keyboard.press('Enter');
+      await waitFor(async () => (await titles()).includes('Morning'), 'saved workspace visible');
+      workspaceId = await worker.evaluate(async () => (await getWorkspaces()).find(w => w.title === 'Morning').id);
+      const saved = await worker.evaluate(id => readWorkspace(id), workspaceId);
+      assert.equal(saved.tabs.length, 2, 'palette tab excluded');
+      assert.equal(saved.tabs[0].pinned, true);
+      assert.equal(saved.tabs[0].muted, true);
+
+      await searchFor('@workspaces morning');
+      await waitFor(async () => (await titles())[0] === 'Morning', 'workspace found');
+      await featurePage.keyboard.press('ArrowRight');
+      await waitFor(async () => (await titles()).includes('Rename workspace'), 'workspace actions');
+      await chooseAction('Rename workspace');
+      await featurePage.waitForSelector('input[name="workspaceName"]');
+      await featurePage.keyboard.type('Project'); // name field starts selected
+      await featurePage.keyboard.press('Enter');
+      await waitFor(async () => (await titles()).includes('Project'), 'renamed workspace visible');
+      await searchFor('open project');
+      await waitFor(async () => (await titles())[0] === 'Project', 'natural workspace search');
+      const windowIds = await worker.evaluate(() => chrome.windows.getAll().then(w => w.map(w => w.id)));
+      await featurePage.keyboard.press('Enter');
+      const restored = await waitFor(() => worker.evaluate(async ids => {
+        const windows = await chrome.windows.getAll({ populate: true });
+        return windows.find(w => !ids.includes(w.id) && w.tabs.length === 2 && w.tabs[0].pinned && w.tabs[0].mutedInfo.muted);
+      }, windowIds), 'workspace restored with pins and mute');
+      assert.deepEqual(restored.tabs.map(t => t.url), saved.tabs.map(t => t.url));
+      assert.equal((await worker.evaluate(id => chrome.tabs.query({ windowId: id }), featureWindow.id)).length, 3, 'original window kept');
+      await worker.evaluate(id => chrome.windows.remove(id), restored.id);
+      await featurePage.bringToFront();
+    });
+
+    check('workspace forms show duplicate errors and support delete cancellation', async () => {
+      await searchFor('@workspaces');
+      await waitFor(async () => (await titles())[0] === 'Save Workspace', 'save command');
+      await featurePage.keyboard.press('Enter');
+      await featurePage.waitForSelector('input[name="workspaceName"]');
+      await featurePage.keyboard.type('Project');
+      await featurePage.keyboard.press('Enter');
+      await waitFor(() => featurePage.$eval('.arc-form-error', node => node.textContent.includes('already exists')), 'duplicate error');
+      await featurePage.keyboard.press('Escape');
+      await searchFor('@workspaces project');
+      await waitFor(async () => (await titles())[0] === 'Project', 'workspace to delete');
+      await featurePage.keyboard.press('ArrowRight');
+      await waitFor(async () => (await titles()).includes('Delete workspace'), 'delete action');
+      await chooseAction('Delete workspace');
+      await featurePage.waitForSelector('.arc-workspace-form');
+      await featurePage.keyboard.press('Escape');
+      assert.equal((await worker.evaluate(() => getWorkspaces())).length, 1, 'cancel retains workspace');
+      await featurePage.keyboard.press('ArrowRight');
+      await waitFor(async () => (await titles()).includes('Delete workspace'), 'delete action again');
+      await chooseAction('Delete workspace');
+      await featurePage.waitForSelector('.arc-workspace-form');
+      await featurePage.keyboard.press('Enter');
+      await waitFor(async () => (await worker.evaluate(() => getWorkspaces())).length === 0, 'workspace deleted');
+      await waitFor(async () => (await titles())[0] === 'Save Workspace', 'returns to workspace scope');
     });
 
     let failed = 0;

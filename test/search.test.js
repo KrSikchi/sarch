@@ -1,7 +1,17 @@
 // Run with: node --test test/
 const test = require('node:test');
 const assert = require('node:assert/strict');
-const { rank, fuzzy, wordStart, isLikelyUrl, toNavigableUrl, getHost } = require('../search.js');
+const { rank, fuzzy, wordStart, isLikelyUrl, toNavigableUrl, getHost, parseQuery, SCOPES } = require('../search.js');
+
+test('scope prefixes are case insensitive, accept empty queries and only match at the start', () => {
+  for (const scope of SCOPES) {
+    assert.deepEqual(parseQuery(` @${scope.toUpperCase()}  calendar `), { scope, query: 'calendar' });
+    assert.deepEqual(parseQuery(`@${scope}`), { scope, query: '' });
+  }
+  for (const query of ['email @tabs', '@tab', '@tabs.example.com', '@unknown test', 'person@example.com']) {
+    assert.deepEqual(parseQuery(query), { scope: null, query });
+  }
+});
 
 const tabs = [
   { type: 'tab', id: 1, title: 'GitHub', url: 'https://github.com/', host: 'github.com', mruIndex: 3 },
@@ -42,6 +52,43 @@ test('recency boost orders equal matches by MRU', () => {
 test('bookmarks with the same host as a tab are not filtered', () => {
   const bookmarks = [{ type: 'bookmark', id: 'b1', title: 'GitHub', url: 'https://github.com/', host: 'github.com' }];
   assert.equal(rank(bookmarks, 'github').length, 1);
+});
+
+test('Flashquotes bookmark titles rank above address-only matches before the nine-result cutoff', () => {
+  const bookmarks = [
+    ['Canny', 'https://flashquotes.canny.io'],
+    ['Sentry', 'https://flashquotes.sentry.io'],
+    ['Retool', 'https://flashquotes.retool.com'],
+    ['Flashquotes App', 'https://app.flashquotes.com'],
+    ['Flashquotes Podcast - Spotify', 'https://open.spotify.com/show/podcast'],
+    ['Flashquotes Podcast - Apple Podcasts', 'https://podcasts.apple.com/podcast'],
+    ['Zapier - Flashquotes Integration', 'https://zapier.com'],
+    ['Github', 'https://github.com/flashquotes'],
+    ['Vercel', 'https://vercel.com/flashquotes'],
+    ['Dashboard', 'https://flashquotes.example.com'],
+    ['Logs', 'https://logs.example.com/flashquotes']
+  ].map(([title, url]) => ({ type: 'bookmark', title, url }));
+  for (const query of ['flashquote', 'FLASHQUOTES']) {
+    const results = rank(bookmarks, query, { limit: 9 });
+    assert.equal(results.length, 9);
+    assert.deepEqual(results.slice(0, 4).map(r => r.title), [
+      'Flashquotes App',
+      'Flashquotes Podcast - Spotify',
+      'Flashquotes Podcast - Apple Podcasts',
+      'Zapier - Flashquotes Integration'
+    ]);
+    assert.ok(results.slice(4).every(r => !r.title.toLowerCase().includes('flashquotes')));
+  }
+});
+
+test('bookmark title substrings beat exact hosts, and all query tokens must still match', () => {
+  const bookmarks = [
+    { type: 'bookmark', title: 'Dashboard', url: 'https://flashquotes.com' },
+    { type: 'bookmark', title: 'Myflashquotes.com', url: 'https://example.com' },
+    { type: 'bookmark', title: 'Flashquotes.com', url: 'https://other.example.com' }
+  ];
+  assert.deepEqual(rank(bookmarks, 'flashquotes.com').map(r => r.title), ['Flashquotes.com', 'Myflashquotes.com', 'Dashboard']);
+  assert.equal(rank(bookmarks, 'flashquotes missing').length, 0);
 });
 
 test('limit and empty query', () => {

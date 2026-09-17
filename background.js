@@ -1,7 +1,7 @@
 // Arc - Background Service Worker
 importScripts('search.js');
 
-const { rank, isLikelyUrl, toNavigableUrl, getHost } = self.ArcSearch;
+const { rank, isLikelyUrl, toNavigableUrl, getHost, parseQuery, SCOPES } = self.ArcSearch;
 
 const PALETTE_URL = chrome.runtime.getURL('palette.html');
 const EXTENSION_ORIGIN = chrome.runtime.getURL('');
@@ -29,6 +29,8 @@ const SEARCH_ENGINES = {
 };
 
 const ACTIONS = [
+  { id: 'save-workspace', type: 'action', title: 'Save Workspace', description: 'Save this window’s tabs as a named workspace', icon: '▣', keywords: ['save', 'workspace', 'session'] },
+  { id: 'browse-workspaces', type: 'action', title: 'Open Workspace', description: 'Browse your saved workspaces', icon: '▣', keywords: ['open', 'workspace', 'restore', 'session'] },
   {
     id: 'cleanup',
     type: 'action',
@@ -128,6 +130,7 @@ function toTabResult(tab, mruIndex) {
     active: !!tab.active,
     pinned: !!tab.pinned,
     audible: !!tab.audible,
+    muted: !!tab.mutedInfo?.muted,
     mruIndex
   };
 }
@@ -272,14 +275,34 @@ function historyBoost(entry) {
 // ---------------------------------------------------------------------------
 
 async function handleSearch({ query }, ctx) {
-  const q = (query || '').trim();
+  const { scope, query: q } = parseQuery(query);
+  if (!scope && /^@\w*$/.test(q)) {
+    return { groups: [{ label: 'Search in', items: SCOPES.filter(s => s.startsWith(q.slice(1).toLowerCase())).map(s => ({
+      type: 'scope', id: s, title: `@${s}`, description: `Search ${s === 'closed' ? 'recently closed tabs' : s}`, icon: '@'
+    })) }] };
+  }
+  if (scope) {
+    let items;
+    switch (scope) {
+      case 'tabs': items = await getMruTabs(ctx.windowId); break;
+      case 'bookmarks': items = (await getBookmarks()).all; break;
+      case 'history': items = await getHistory(q); break;
+      case 'closed': items = await getRecentlyClosed(); break;
+      case 'actions': items = ACTIONS; break;
+      case 'workspaces': items = await getWorkspaces(); break;
+    }
+    const matches = q ? rank(items, q, { limit: 9, boost: scope === 'history' ? historyBoost : undefined }) : items.slice(0, 9);
+    if (scope === 'workspaces' && !q) matches.unshift(ACTIONS.find(a => a.id === 'save-workspace'));
+    return { groups: [{ label: scope === 'closed' ? 'Recently closed' : scope[0].toUpperCase() + scope.slice(1), items: matches.slice(0, 9) }] };
+  }
   if (!q) return { groups: [] };
 
-  const [tabs, { all: bookmarks }, closed, history] = await Promise.all([
+  const [tabs, { all: bookmarks }, closed, history, workspaces] = await Promise.all([
     getMruTabs(ctx.windowId),
     getBookmarks(),
     getRecentlyClosed(),
-    getHistory(q)
+    getHistory(q),
+    getWorkspaces()
   ]);
 
   const tabItems = rank(tabs, q, {
@@ -306,6 +329,7 @@ async function handleSearch({ query }, ctx) {
 
   return {
     groups: [
+      { id: 'workspaces', label: 'Workspaces', items: rank(workspaces, q, { limit: 9 }) },
       { id: 'tabs', label: 'Tabs', items: tabItems },
       { id: 'bookmarks', label: 'Bookmarks', items: bookmarkItems },
       { id: 'actions', label: 'Actions', items: actionItems },
@@ -400,6 +424,7 @@ async function restoreClosed(result, disposition, closeSource, ctx) {
 }
 
 async function handleNavigate({ query, disposition = 'newTab' }, ctx) {
+  if (parseQuery(query).scope || /^@\w*$/.test((query || '').trim())) return { success: false };
   const q = (query || '').trim();
   if (!q) return { success: false };
   let url;
@@ -416,6 +441,130 @@ async function handleNavigate({ query, disposition = 'newTab' }, ctx) {
 // ---------------------------------------------------------------------------
 // Actions
 // ---------------------------------------------------------------------------
+
+const WORKSPACE_PREFIX = 'workspace:';
+
+async function getWorkspaces() {
+  const stored = await chrome.storage.local.get(null);
+  return Object.entries(stored)
+    .filter(([key, value]) => key.startsWith(WORKSPACE_PREFIX) && Array.isArray(value?.tabs))
+    .map(([key, value]) => ({
+      type: 'workspace', id: key.slice(WORKSPACE_PREFIX.length), title: value.name,
+      description: `${value.tabs.length} tab${value.tabs.length === 1 ? '' : 's'} · Opens in a new window`,
+      icon: '▣', keywords: ['open', 'workspace', 'restore', 'session'], updatedAt: value.updatedAt
+    }))
+    .sort((a, b) => b.updatedAt - a.updatedAt);
+}
+
+async function readWorkspace(id) {
+  const key = WORKSPACE_PREFIX + id;
+  const workspace = (await chrome.storage.local.get(key))[key];
+  if (!workspace?.tabs?.length) throw new Error('This workspace no longer exists.');
+  return workspace;
+}
+
+async function saveWorkspace({ id, name, operation = 'save' }, ctx) {
+  const existing = id ? await readWorkspace(id) : null;
+  if (operation === 'delete') {
+    if (!existing) throw new Error('Choose a workspace to delete.');
+    await chrome.storage.local.remove(WORKSPACE_PREFIX + id);
+    return { success: true };
+  }
+  if (!['save', 'rename', 'replace'].includes(operation)) throw new Error('Unknown workspace action.');
+  if (operation !== 'save' && !existing) throw new Error('Choose a workspace first.');
+  const title = String(name ?? existing?.name ?? '').trim();
+  if (!title || title.length > 80) throw new Error('Enter a workspace name between 1 and 80 characters.');
+  const others = await getWorkspaces();
+  if (others.some(w => w.id !== id && w.title.toLowerCase() === title.toLowerCase())) {
+    throw new Error('A workspace with that name already exists. Choose another name.');
+  }
+  let workspace = { ...existing, name: title, updatedAt: Date.now() };
+  if (operation !== 'rename') {
+    const tabs = await chrome.tabs.query(ctx.windowId != null ? { windowId: ctx.windowId } : { lastFocusedWindow: true });
+    workspace.incognito = !!tabs[0]?.incognito;
+    workspace.tabs = tabs.sort((a, b) => a.index - b.index)
+      .filter(tab => {
+        const url = tab.pendingUrl || tab.url || '';
+        return /^(https?|file|ftp|chrome|edge):/i.test(url) && !isBlankTab(url);
+      })
+      .map(tab => ({ url: tab.pendingUrl || tab.url, title: tab.title || '', pinned: !!tab.pinned, muted: !!tab.mutedInfo?.muted, active: !!tab.active }));
+    if (!workspace.tabs.length) throw new Error('This window has no tabs to save.');
+  }
+  const workspaceId = id || crypto.randomUUID();
+  await chrome.storage.local.set({ [WORKSPACE_PREFIX + workspaceId]: workspace });
+  return { success: true, id: workspaceId, count: workspace.tabs.length };
+}
+
+// Serialize edits so simultaneous palettes cannot overwrite each other's saves.
+let workspaceEdits = Promise.resolve();
+function handleWorkspaceEdit(message, ctx) {
+  const edit = workspaceEdits.then(() => saveWorkspace(message, ctx));
+  workspaceEdits = edit.catch(() => {});
+  return edit;
+}
+
+async function openWorkspace({ id }) {
+  const workspace = await readWorkspace(id);
+  const opened = await chrome.windows.create({ url: workspace.tabs.map(t => t.url), focused: false, incognito: !!workspace.incognito });
+  const tabs = opened.tabs || await chrome.tabs.query({ windowId: opened.id });
+  // Pin from left to right, retaining the saved order of pinned tabs.
+  for (const [index, tab] of tabs.entries()) {
+    const saved = workspace.tabs[index];
+    await chrome.tabs.update(tab.id, { pinned: !!saved.pinned, muted: !!saved.muted });
+  }
+  const activeIndex = Math.max(0, workspace.tabs.findIndex(t => t.active));
+  await chrome.tabs.update(tabs[activeIndex].id, { active: true });
+  await chrome.windows.update(opened.id, { focused: true });
+  return { success: true };
+}
+
+async function getResultActions({ result }) {
+  const actions = [];
+  const add = (id, title, description, icon = '↗') => actions.push({ type: 'action', id, title, description, icon, resultAction: true });
+  if (result?.type === 'workspace') {
+    await readWorkspace(result.id);
+    add('workspace-open', 'Open workspace', 'Restore these tabs in a new window', '▣');
+    add('workspace-rename', 'Rename workspace', 'Give this workspace a new name', '✎');
+    add('workspace-replace', 'Replace with current tabs', 'Update the saved workspace using this window', '↻');
+    add('workspace-delete', 'Delete workspace', 'Remove the saved workspace; open tabs stay open', '×');
+  } else if (result?.type === 'tab') {
+    const tab = await chrome.tabs.get(result.id);
+    add(tab.pinned ? 'unpin' : 'pin', tab.pinned ? 'Unpin tab' : 'Pin tab',
+      tab.pinned ? 'Return this tab to normal size beside your unpinned tabs' : 'Keep this tab as a compact icon at the left of the tab bar', '⌖');
+    add(tab.mutedInfo?.muted ? 'unmute' : 'mute', tab.mutedInfo?.muted ? 'Unmute tab' : 'Mute tab',
+      tab.mutedInfo?.muted ? 'Allow this tab to play sound again' : 'Silence all sound from this tab', '♪');
+    add('duplicate', 'Duplicate tab', 'Open a copy of this tab');
+    add('move-window', 'Move to new window', 'Move this tab into its own window');
+    add('copy-url', 'Copy URL', tab.url || tab.pendingUrl, '⧉');
+    add('close-tab', 'Close tab', tab.title, '×');
+  } else if (['bookmark', 'history', 'closed'].includes(result?.type)) {
+    add('new-tab', 'Open in new tab', result.url);
+    add('new-window', 'Open in new window', result.url);
+    add('copy-url', 'Copy URL', result.url, '⧉');
+  }
+  return { success: true, actions };
+}
+
+async function executeResultAction({ result, actionId }, ctx) {
+  if (result?.type === 'tab') {
+    const tab = await chrome.tabs.get(result.id);
+    switch (actionId) {
+      case 'pin': case 'unpin': await chrome.tabs.update(tab.id, { pinned: actionId === 'pin' }); break;
+      case 'mute': case 'unmute': await chrome.tabs.update(tab.id, { muted: actionId === 'mute' }); break;
+      case 'duplicate': await chrome.tabs.duplicate(tab.id); break;
+      case 'move-window': await chrome.windows.create({ tabId: tab.id, incognito: !!tab.incognito }); break;
+      case 'close-tab': await chrome.tabs.remove(tab.id); break;
+      default: throw new Error('Unknown tab action.');
+    }
+  } else if (['bookmark', 'history', 'closed'].includes(result?.type)) {
+    if (actionId === 'new-tab') await createTab(result.url, ctx);
+    else if (actionId === 'new-window') {
+      const source = ctx.tabId != null ? await chrome.tabs.get(ctx.tabId) : null;
+      await chrome.windows.create({ url: result.url, incognito: !!source?.incognito });
+    } else throw new Error('Unknown result action.');
+  } else throw new Error('This result has no tab actions.');
+  return { success: true };
+}
 
 async function executeAction({ actionId }, ctx) {
   const action = ACTIONS.find(a => a.id === actionId);
@@ -510,7 +659,7 @@ async function deliver(tab, message) {
   if (response !== undefined) return response;
 
   try {
-    await chrome.scripting.executeScript({ target: { tabId: tab.id }, files: ['palette.js'] });
+    await chrome.scripting.executeScript({ target: { tabId: tab.id }, files: ['search.js', 'palette.js'] });
   } catch (error) {
     console.debug('Arc: cannot inject into', url, error?.message);
     return undefined;
@@ -531,26 +680,25 @@ async function openPalettePage(tab, from) {
 async function openPopup(tab) {
   if (!chrome.action?.openPopup) return false;
   try {
+    // Configure the popup only while opening the fallback. Leaving a popup set
+    // would bypass onClicked and make later toolbar clicks skip the overlay.
+    await chrome.action.setPopup({ tabId: tab.id, popup: 'popup.html' });
     await chrome.action.openPopup({ windowId: tab.windowId });
     return true;
   } catch (error) {
     console.debug('Arc: openPopup failed', error?.message);
     return false;
+  } finally {
+    await chrome.action.setPopup({ tabId: tab.id, popup: '' }).catch(() => {});
   }
 }
 
 async function togglePalette(tab) {
   const url = tab.url || tab.pendingUrl || '';
-  const response = await deliver(tab, { action: 'toggle' });
+  // Both the shortcut and toolbar click prefer the overlay, even when focus
+  // started in the browser chrome rather than the webpage.
+  const response = await deliver(tab, { action: 'toggle', force: true });
   if (response?.shown || response?.closed) return;
-
-  // The page has the palette but keyboard focus is in the omnibox or DevTools,
-  // so keystrokes would never reach it. Use the popup instead.
-  if (response?.reason === 'unfocused') {
-    if (await openPopup(tab)) return;
-    await deliver(tab, { action: 'toggle', force: true });
-    return;
-  }
 
   // Blank tabs and chrome:// pages cannot host the overlay. The toolbar popup is
   // the one surface that reliably takes keyboard focus away from the omnibox,
@@ -607,11 +755,19 @@ chrome.commands.onCommand.addListener((command, tab) => {
   handleCommand(command, tab).catch(error => console.warn('Arc:', command, error));
 });
 
+chrome.action.onClicked.addListener(tab => {
+  handleCommand('toggle-palette', tab).catch(error => console.warn('Arc: toolbar click', error));
+});
+
 // ---------------------------------------------------------------------------
 // Messages from the palette UI
 // ---------------------------------------------------------------------------
 
 const HANDLERS = {
+  resultActions: getResultActions,
+  executeResultAction,
+  editWorkspace: handleWorkspaceEdit,
+  openWorkspace,
   search: handleSearch,
   home: handleHome,
   open: handleOpen,

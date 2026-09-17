@@ -16,12 +16,32 @@
     fuzzy: 30
   };
 
+  // Bookmark names are user-chosen. Even a title substring should beat the
+  // strongest address-only match (hostPrefix + the 30-point exact-host bonus).
+  const BOOKMARK_TIERS = {
+    ...MODIFIER_TIERS,
+    titlePrefix: 160,
+    titleWord: 150,
+    titleContains: 140
+  };
+
   function normalize(value) {
     return String(value || '').toLowerCase();
   }
 
   function tokenize(query) {
     return normalize(query).trim().split(/\s+/).filter(Boolean);
+  }
+
+  const SCOPES = ['tabs', 'bookmarks', 'history', 'actions', 'closed', 'workspaces'];
+
+  function parseQuery(input) {
+    const query = String(input || '').trim();
+    const match = query.match(/^@(\w+)(?:\s+|$)/);
+    const scope = match?.[1].toLowerCase();
+    return SCOPES.includes(scope)
+      ? { scope, query: query.slice(match[0].length).trim() }
+      : { scope: null, query };
   }
 
   function getHost(url) {
@@ -81,32 +101,32 @@
     };
   }
 
-  function scoreToken(token, f) {
+  function scoreToken(token, f, tiers) {
     let best = 0;
     if (f.host) {
-      if (f.host.startsWith(token)) best = MODIFIER_TIERS.hostPrefix;
-      else if (wordStart(f.host, token)) best = MODIFIER_TIERS.hostWord;
-      else if (f.host.includes(token)) best = MODIFIER_TIERS.hostContains;
+      if (f.host.startsWith(token)) best = tiers.hostPrefix;
+      else if (wordStart(f.host, token)) best = tiers.hostWord;
+      else if (f.host.includes(token)) best = tiers.hostContains;
     }
     if (f.title) {
-      if (f.title.startsWith(token)) best = Math.max(best, MODIFIER_TIERS.titlePrefix);
-      else if (wordStart(f.title, token)) best = Math.max(best, MODIFIER_TIERS.titleWord);
-      else if (f.title.includes(token)) best = Math.max(best, MODIFIER_TIERS.titleContains);
+      if (f.title.startsWith(token)) best = Math.max(best, tiers.titlePrefix);
+      else if (wordStart(f.title, token)) best = Math.max(best, tiers.titleWord);
+      else if (f.title.includes(token)) best = Math.max(best, tiers.titleContains);
     }
     if (f.keywords) {
       for (const keyword of f.keywords) {
         if (keyword.startsWith(token)) {
-          best = Math.max(best, MODIFIER_TIERS.keywordPrefix);
+          best = Math.max(best, tiers.keywordPrefix);
           break;
         }
-        if (keyword.includes(token)) best = Math.max(best, MODIFIER_TIERS.keywordContains);
+        if (keyword.includes(token)) best = Math.max(best, tiers.keywordContains);
       }
     }
-    if (best < MODIFIER_TIERS.pathContains && f.path && f.path.includes(token)) {
-      best = MODIFIER_TIERS.pathContains;
+    if (best < tiers.pathContains && f.path && f.path.includes(token)) {
+      best = tiers.pathContains;
     }
     if (best === 0 && token.length >= 2 && (fuzzy(f.title, token) || fuzzy(f.host, token))) {
-      best = MODIFIER_TIERS.fuzzy;
+      best = tiers.fuzzy;
     }
     return best;
   }
@@ -114,9 +134,10 @@
   // Returns 0 when the item does not match every token.
   function score(item, query, tokens) {
     const f = fieldsOf(item);
+    const tiers = item.type === 'bookmark' ? BOOKMARK_TIERS : MODIFIER_TIERS;
     let total = 0;
     for (const token of tokens) {
-      const s = scoreToken(token, f);
+      const s = scoreToken(token, f, tiers);
       if (!s) return 0;
       total += s;
     }
@@ -158,7 +179,7 @@
     return /^[a-z][a-z0-9+.-]*:/i.test(s) ? s : 'https://' + s;
   }
 
-  const api = { tokenize, getHost, wordStart, fuzzy, score, rank, isLikelyUrl, toNavigableUrl };
+  const api = { SCOPES, parseQuery, tokenize, getHost, wordStart, fuzzy, score, rank, isLikelyUrl, toNavigableUrl };
   root.ArcSearch = api;
   if (typeof module !== 'undefined' && module.exports) module.exports = api;
 })(typeof self !== 'undefined' ? self : globalThis);

@@ -13,6 +13,7 @@
   const MODE = IS_EXTENSION_PAGE ? document.body?.dataset.mode || 'page' : 'overlay';
   const PAGE_FROM = IS_EXTENSION_PAGE ? new URLSearchParams(location.search).get('from') || '' : '';
   const FAVICON_BASE = chrome.runtime.getURL('/_favicon/');
+  const { parseQuery } = globalThis.ArcSearch;
 
   // The isolated world survives an extension reload but its chrome.* bindings do not.
   // Tear down any instance a previous version of this script left behind.
@@ -49,6 +50,7 @@
   const JUMP_MODIFIER = IS_MAC ? 'Meta' : 'Control';
   const JUMP_GLYPH = IS_MAC ? '⌘' : 'ctrl';
   const JUMP_COUNT = 9;
+  const WORKSPACE_SHORTCUT = IS_MAC ? '⌥W' : 'Alt+W';
 
   const TEMPLATE = `
     <div class="arc-root">
@@ -56,7 +58,7 @@
       <div class="arc-panel" role="dialog" aria-label="Arc command palette">
         <div class="arc-search">
           <svg class="arc-search-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="11" cy="11" r="7"></circle><path d="M20 20l-3.5-3.5"></path></svg>
-          <input class="arc-input" type="text" placeholder="Search tabs, bookmarks, history and actions" autocomplete="off" autocorrect="off" autocapitalize="off" spellcheck="false" aria-label="Search tabs, bookmarks, history and actions">
+          <input class="arc-input" type="text" placeholder="Search anything, or type @ to choose a scope" autocomplete="off" autocorrect="off" autocapitalize="off" spellcheck="false" aria-label="Search tabs, bookmarks, history, actions and workspaces">
           <button class="arc-clear" type="button" aria-label="Clear search" tabindex="-1"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><path d="M18 6L6 18M6 6l12 12"></path></svg></button>
         </div>
         <div class="arc-banner" hidden></div>
@@ -69,8 +71,12 @@
 
   const state = {
     open: false,
-    view: 'list', // list | switch | settings | resetUrl
+    view: 'list', // list | switch | settings | resetUrl | resultActions | workspaceForm
+    returnTo: null,
+    actionTarget: null,
+    busy: false,
     query: '',
+    groups: [],
     items: [],
     selected: 0,
     keyboardMode: true,
@@ -278,6 +284,9 @@
     if (MODE === 'overlay') state.restoreFocus = document.activeElement;
     state.open = true;
     state.view = 'list';
+    state.returnTo = null;
+    state.actionTarget = null;
+    dom.input.readOnly = false;
     dom.root.classList.add('is-open');
     setKeyboardMode(true);
     dom.input.value = '';
@@ -339,6 +348,7 @@
     if (!force && MODE === 'overlay' && !document.hasFocus()) {
       return { shown: false, reason: 'unfocused' };
     }
+    if (MODE === 'overlay') window.focus();
     open();
     return { shown: true };
   }
@@ -386,7 +396,7 @@
   }
 
   function subtitleFor(item) {
-    if (item.type === 'action') return item.description;
+    if (['action', 'workspace', 'scope'].includes(item.type)) return item.description;
     if (!item.host || item.title === item.host) return item.url;
     return item.host;
   }
@@ -407,7 +417,7 @@
       row.append(el('kbd', 'arc-num', `${IS_MAC ? JUMP_GLYPH : ''}${index + 1}`));
     }
 
-    if (item.type === 'action') {
+    if (['action', 'workspace', 'scope'].includes(item.type)) {
       row.append(el('span', 'arc-icon', item.icon));
     } else if (item.url) {
       const img = el('img', 'arc-favicon');
@@ -436,25 +446,45 @@
       row.append(el('span', 'arc-badge arc-badge-closed', 'Closed'));
     } else if (item.type === 'history') {
       row.append(el('span', 'arc-badge arc-badge-history', 'History'));
+    } else if (item.type === 'workspace') {
+      row.append(el('span', 'arc-badge arc-badge-action', 'Workspace'));
+    } else if (item.type === 'scope') {
+      row.append(el('span', 'arc-badge', 'Scope'));
     } else {
       row.append(el('span', 'arc-badge arc-badge-action', 'Action'));
+    }
+    if (state.view === 'list' && hasResultActions(item)) {
+      const more = el('button', 'arc-row-actions', '›');
+      more.type = 'button';
+      more.tabIndex = -1;
+      more.title = 'Actions (→)';
+      more.setAttribute('aria-label', `Actions for ${item.title}`);
+      row.append(more);
     }
     return row;
   }
 
   function renderGroups(groups, tokens = []) {
+    if (state.view === 'list') state.groups = groups;
     state.items = [];
+    const limit = state.view === 'switch' ? Infinity : JUMP_COUNT;
     const fragment = document.createDocumentFragment();
+    if (state.view === 'resultActions') {
+      fragment.append(settingsHeader(state.actionTarget.title, 'Actions for this result', () => backToResults()));
+    }
     for (const group of groups) {
+      if (state.items.length >= limit) break;
       if (!group.items?.length) continue;
       if (group.label) fragment.append(el('div', 'arc-group-label', group.label));
-      for (const item of group.items) {
+      for (const item of group.items.slice(0, limit - state.items.length)) {
         const index = state.items.push(item) - 1;
         fragment.append(createRow(item, index, tokens));
       }
     }
     if (!state.items.length && state.query) {
-      fragment.append(el('div', 'arc-empty', 'No matches. Press Enter to open as a URL or search the web.'));
+      fragment.append(el('div', 'arc-empty', isScopedSearch()
+        ? 'No matches in this scope. Try another search or press Esc to clear.'
+        : 'No matches. Press Enter to open as a URL or search the web.'));
     }
     dom.results.replaceChildren(fragment);
     dom.results.hidden = !dom.results.childElementCount;
@@ -506,7 +536,7 @@
   }
 
   function hint(key, label) {
-    const span = el('span');
+    const span = el('span', 'arc-hint');
     span.append(el('kbd', null, key), ` ${label}`);
     return span;
   }
@@ -522,6 +552,10 @@
       parts.push(hint('esc', 'back'));
     } else if (state.view === 'resetUrl') {
       parts.push(hint('↵', 'save'), hint('esc', 'cancel'));
+    } else if (state.view === 'workspaceForm') {
+      parts.push(hint('↵', 'confirm'), hint('esc', 'cancel'));
+    } else if (state.view === 'resultActions') {
+      parts.push(hint('↑↓', 'navigate'), hint('↵', 'run'), hint('← / esc', 'back'));
     } else {
       const item = state.items[state.selected];
       if (state.numbered && state.items.length) parts.push(hint(`${JUMP_GLYPH}1-${Math.min(JUMP_COUNT, state.items.length)}`, 'jump'));
@@ -531,12 +565,26 @@
         if (opensUrl(item) && MODE === 'overlay') parts.push(hint('⇧↵', 'open here'));
         if (opensUrl(item) && replacesSource()) parts.push(hint('⇧↵', 'new tab'));
         if (item.type === 'action' && item.hasSettings) parts.push(hint('⇥', 'settings'));
-      } else if (state.query) {
+        if (hasResultActions(item)) parts.push(hint('→', 'actions'));
+      } else if (state.query && !isScopedSearch()) {
         parts.push(hint('↵', 'open or search'));
-      } else if (state.missingShortcuts.length) {
+      } else if (!state.query && state.missingShortcuts.length) {
         parts.push(hint('↵', 'set up shortcuts'));
       }
       parts.push(hint('esc', state.query ? 'clear' : MODE === 'page' ? 'back' : 'close'));
+      if (!state.query) {
+        const scopes = el('button', 'arc-footer-button');
+        scopes.append(hint('@', 'scopes'));
+        scopes.type = 'button';
+        scopes.addEventListener('click', () => setQuery('@'));
+        const workspaces = el('button', 'arc-footer-button');
+        workspaces.append(hint(WORKSPACE_SHORTCUT, 'workspaces'));
+        workspaces.type = 'button';
+        workspaces.setAttribute('aria-keyshortcuts', 'Alt+W');
+        workspaces.title = `Open workspaces (${WORKSPACE_SHORTCUT})`;
+        workspaces.addEventListener('click', () => setQuery('@workspaces '));
+        parts.push(scopes, workspaces);
+      }
     }
     dom.footer.replaceChildren(...parts);
   }
@@ -591,7 +639,7 @@
     const seq = ++state.seq;
     const response = await send({ action: 'search', query });
     if (seq !== state.seq || !state.open || state.view !== 'list') return;
-    renderGroups(response?.groups || [], tokenize(query));
+    renderGroups(response?.groups || [], tokenize(parseQuery(query).query));
   }
 
   const scheduleSearch = debounce(runSearch, 40);
@@ -600,10 +648,15 @@
     updateClearButton();
     if (state.view !== 'list') return;
     state.query = dom.input.value.trim();
+    state.seq++; // invalidate an in-flight search before the debounce fires
     scheduleSearch();
   }
 
   function clearQuery() {
+    state.seq++;
+    state.returnTo = null;
+    state.actionTarget = null;
+    dom.input.readOnly = false;
     dom.input.value = '';
     state.query = '';
     updateClearButton();
@@ -616,6 +669,198 @@
   function openShortcuts() {
     send({ action: 'openShortcuts' });
     finish();
+  }
+
+  function isScopedSearch() {
+    return !!parseQuery(state.query).scope || /^@\w*$/.test(state.query);
+  }
+
+  function setQuery(query) {
+    state.returnTo = null;
+    state.actionTarget = null;
+    state.view = 'list';
+    dom.input.readOnly = false;
+    dom.input.value = query;
+    state.query = query.trim();
+    updateClearButton();
+    renderBanner();
+    focusInput();
+    runSearch();
+  }
+
+  function hasResultActions(item) {
+    return ['tab', 'bookmark', 'history', 'closed', 'workspace'].includes(item?.type);
+  }
+
+  function rememberResults() {
+    if (!state.returnTo) state.returnTo = {
+      query: dom.input.value, groups: state.groups || [], selected: state.selected
+    };
+    dom.input.readOnly = true;
+    dom.clear.classList.remove('is-visible');
+  }
+
+  async function backToResults(refresh = false) {
+    if (state.busy) return;
+    const previous = state.returnTo;
+    state.returnTo = null;
+    state.actionTarget = null;
+    state.view = 'list';
+    state.seq++;
+    dom.input.readOnly = false;
+    dom.input.value = previous?.query ?? dom.input.value;
+    state.query = dom.input.value.trim();
+    updateClearButton();
+    renderBanner();
+    focusInput();
+    renderGroups(previous?.groups || [], tokenize(parseQuery(state.query).query));
+    select(previous?.selected || 0);
+    if (refresh === true) {
+      await runSearch();
+      if (state.view === 'list') select(previous?.selected || 0);
+    }
+  }
+
+  async function showResultActions(item) {
+    if (state.busy || !hasResultActions(item)) return;
+    rememberResults();
+    state.actionTarget = item;
+    state.view = 'resultActions';
+    const seq = ++state.seq;
+    renderBanner();
+    state.items = [];
+    dom.results.replaceChildren(settingsHeader(item.title, 'Loading actions…', () => backToResults()));
+    dom.results.hidden = false;
+    renderFooter();
+    focusInput();
+    const response = await send({ action: 'resultActions', result: item });
+    if (seq !== state.seq || !state.open) return;
+    if (!response?.success) {
+      backToResults();
+      toast(response?.error || 'Could not load actions. Try again.');
+      return;
+    }
+    renderGroups([{ items: response.actions }]);
+  }
+
+  async function copyUrl(url) {
+    try {
+      await navigator.clipboard.writeText(url);
+    } catch {
+      // Content scripts on HTTP pages may not have the Clipboard API.
+      const input = el('textarea', 'arc-copy-input');
+      input.value = url;
+      dom.scope.append(input);
+      input.select();
+      const copied = document.execCommand('copy');
+      input.remove();
+      focusInput();
+      if (!copied) throw new Error('Could not copy this URL.');
+    }
+  }
+
+  async function restoreWorkspace(item) {
+    state.busy = true;
+    const seq = state.seq;
+    const response = await send({ action: 'openWorkspace', id: item.id });
+    state.busy = false;
+    if (seq !== state.seq || !state.open) return;
+    if (response?.success) finish();
+    else toast(response?.error || 'Could not open workspace. Try again.');
+  }
+
+  async function runResultAction(item) {
+    const target = state.actionTarget;
+    if (!target) return;
+    if (item.id === 'workspace-open') return restoreWorkspace(target);
+    if (item.id.startsWith('workspace-')) return showWorkspaceForm(item.id.slice(10), target);
+    state.busy = true;
+    const seq = state.seq;
+    try {
+      if (item.id === 'copy-url') {
+        await copyUrl(item.description || target.url);
+      } else {
+        const response = await send({ action: 'executeResultAction', result: target, actionId: item.id });
+        if (!response?.success) throw new Error(response?.error || 'Could not run this action. Try again.');
+      }
+      state.busy = false;
+      if (seq !== state.seq || !state.open) return;
+      if (['copy-url', 'pin', 'unpin', 'mute', 'unmute', 'close-tab'].includes(item.id)) {
+        await backToResults(true);
+        toast(item.id === 'copy-url' ? 'URL copied' : 'Done');
+      } else finish();
+    } catch (error) {
+      if (seq === state.seq && state.open) toast(error.message);
+    } finally {
+      state.busy = false;
+    }
+  }
+
+  function showWorkspaceForm(operation, workspace = null) {
+    rememberResults();
+    state.view = 'workspaceForm';
+    const seq = ++state.seq;
+    state.items = [];
+    renderBanner();
+    const names = { save: 'Save workspace', rename: 'Rename workspace', replace: 'Replace workspace tabs', delete: 'Delete workspace' };
+    const descriptions = {
+      save: 'Save this window’s tabs, their order and pins. Blank tabs are skipped.',
+      rename: `Choose a new name for “${workspace?.title}”.`,
+      replace: `Replace “${workspace?.title}” with this window’s tabs.`,
+      delete: `Delete “${workspace?.title}”? Its open tabs will stay open.`
+    };
+    const form = el('form', 'arc-settings arc-workspace-form');
+    form.append(settingsHeader(names[operation], descriptions[operation], () => backToResults()));
+    let input;
+    if (operation === 'save' || operation === 'rename') {
+      const label = el('label', 'arc-settings-row');
+      label.append(el('span', 'arc-settings-label', 'Name'));
+      input = el('input', 'arc-text-input');
+      input.name = 'workspaceName';
+      input.placeholder = 'e.g. Morning or Project';
+      input.value = workspace?.title || '';
+      input.maxLength = 80;
+      input.required = true;
+      input.autocomplete = 'off';
+      label.append(input);
+      form.append(label);
+    }
+    const error = el('div', 'arc-form-error');
+    error.setAttribute('role', 'alert');
+    form.append(error);
+    const buttons = el('div', 'arc-form-buttons');
+    const submit = el('button', 'arc-button', names[operation]);
+    if (operation === 'delete') submit.classList.add('arc-button-danger');
+    submit.type = 'submit';
+    const cancel = el('button', 'arc-button arc-button-secondary', 'Cancel');
+    cancel.type = 'button';
+    cancel.addEventListener('click', () => backToResults());
+    buttons.append(submit, cancel);
+    form.append(buttons);
+    form.addEventListener('submit', async event => {
+      event.preventDefault();
+      if (state.busy) return;
+      state.busy = true;
+      submit.disabled = true;
+      cancel.disabled = true;
+      error.textContent = '';
+      const response = await send({ action: 'editWorkspace', operation, id: workspace?.id, name: input?.value });
+      state.busy = false;
+      if (seq !== state.seq || !state.open) return;
+      if (!response?.success) {
+        error.textContent = response?.error || 'Could not save this change. Try again.';
+        submit.disabled = false;
+        cancel.disabled = false;
+        return;
+      }
+      setQuery('@workspaces ');
+      toast(operation === 'delete' ? 'Workspace deleted' : 'Workspace saved');
+    });
+    dom.results.replaceChildren(form);
+    dom.results.hidden = false;
+    renderFooter();
+    (input || submit).focus();
+    input?.select();
   }
 
   // Bookmarks and history entries load a URL; tabs and closed tabs are switched to.
@@ -635,16 +880,21 @@
   }
 
   async function activate(index, { alternate = false } = {}) {
+    if (state.busy) return;
     const item = state.items[index];
     if (!item) {
-      if (state.query) {
+      if (state.view !== 'list') return;
+      if (state.query && !isScopedSearch()) {
         send({ action: 'navigate', query: state.query, disposition: dispositionFor(alternate) });
         finish();
-      } else if (state.missingShortcuts.length) {
+      } else if (!state.query && state.missingShortcuts.length) {
         openShortcuts();
       }
       return;
     }
+    if (item.type === 'scope') return setQuery(`@${item.id} `);
+    if (item.type === 'workspace') return restoreWorkspace(item);
+    if (item.resultAction) return runResultAction(item);
     if (item.type === 'action') {
       await runAction(item);
       return;
@@ -659,6 +909,8 @@
   }
 
   async function runAction(item) {
+    if (item.id === 'save-workspace') return showWorkspaceForm('save');
+    if (item.id === 'browse-workspaces') return setQuery('@workspaces ');
     if (item.id === 'settings') {
       showSettings();
       return;
@@ -683,6 +935,11 @@
   function onResultsClick(event) {
     const row = event.target.closest('.arc-row');
     if (!row) return;
+    if (event.target.closest('.arc-row-actions')) {
+      select(Number(row.dataset.index), { scroll: false });
+      showResultActions(state.items[state.selected]);
+      return;
+    }
     activate(Number(row.dataset.index), { alternate: event.shiftKey });
   }
 
@@ -705,11 +962,31 @@
 
     if (state.view === 'switch') return; // handled by the window-level switch listeners
 
+    if (state.view === 'workspaceForm') {
+      if (event.key === 'Escape') {
+        event.preventDefault();
+        if (!state.busy) backToResults();
+      }
+      return;
+    }
+    if (state.view === 'resultActions' && ['Escape', 'ArrowLeft'].includes(event.key)) {
+      event.preventDefault();
+      backToResults();
+      return;
+    }
+
     if (state.view === 'settings' || state.view === 'resetUrl') {
       if (event.key === 'Escape') {
         event.preventDefault();
         exitSettings();
       }
+      return;
+    }
+
+    // Option+W produces a different character on Mac, so use the physical key.
+    if (event.code === 'KeyW' && event.altKey && !event.ctrlKey && !event.metaKey && !event.shiftKey) {
+      event.preventDefault();
+      if (!state.busy) setQuery('@workspaces ');
       return;
     }
 
@@ -728,6 +1005,13 @@
 
     const item = state.items[state.selected];
     switch (event.key) {
+      case 'ArrowRight':
+        if (hasResultActions(item) && !event.metaKey && !event.ctrlKey && !event.altKey && !event.shiftKey &&
+            (event.target !== dom.input || (dom.input.selectionStart === dom.input.value.length && dom.input.selectionEnd === dom.input.value.length))) {
+          event.preventDefault();
+          showResultActions(item);
+        }
+        break;
       case 'Escape':
         event.preventDefault();
         if (dom.input.value) clearQuery();
@@ -879,12 +1163,12 @@
   // Settings
   // ---------------------------------------------------------------------------
 
-  function settingsHeader(title, description) {
+  function settingsHeader(title, description, onBack = exitSettings) {
     const header = el('div', 'arc-settings-header');
     const back = el('button', 'arc-settings-back', '←');
     back.type = 'button';
     back.setAttribute('aria-label', 'Back');
-    back.addEventListener('click', exitSettings);
+    back.addEventListener('click', onBack);
     const wrap = el('div', 'arc-settings-title-wrap');
     wrap.append(el('div', 'arc-settings-title', title), el('div', 'arc-settings-desc', description));
     header.append(back, wrap);

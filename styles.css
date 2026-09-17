@@ -98,6 +98,53 @@
   outline: none;
 }
 
+.arc-scope button:focus-visible {
+  outline: 2px solid var(--arc-accent);
+  outline-offset: 2px;
+}
+
+.arc-row-actions,
+.arc-footer-button {
+  flex: none;
+  border: 0;
+  border-radius: 4px;
+  background: transparent;
+  color: var(--arc-text-muted);
+  cursor: pointer;
+}
+
+.arc-row-actions {
+  padding: 2px 8px;
+  font-size: 20px !important;
+}
+
+.arc-row-actions:hover,
+.arc-footer-button:hover {
+  background: var(--arc-selected);
+  color: var(--arc-text);
+}
+
+.arc-footer-button {
+  display: inline-flex;
+  align-items: center;
+  padding: 0;
+}
+
+.arc-form-buttons {
+  display: flex;
+  gap: 8px;
+  margin-top: 16px;
+}
+
+.arc-form-error {
+  color: var(--arc-danger);
+  margin-top: 12px;
+}
+
+.arc-form-error:empty { display: none; }
+.arc-button:disabled { opacity: 0.5; cursor: wait; }
+.arc-copy-input { position: fixed; left: -9999px; }
+
 /* ---------------------------------------------------------------------------
    Layout per mode
    --------------------------------------------------------------------------- */
@@ -288,11 +335,6 @@
 .arc-results::-webkit-scrollbar-thumb {
   background: var(--arc-border-strong);
   border-radius: 4px;
-}
-
-/* Keyboard-first: the mouse is ignored until it actually moves. */
-.arc-scope.is-keyboard .arc-results {
-  pointer-events: none;
 }
 
 .arc-group-label {
@@ -511,6 +553,7 @@
 
 .arc-footer {
   display: flex;
+  align-items: center;
   flex-wrap: wrap;
   gap: 6px 16px;
   padding: 9px 16px;
@@ -523,6 +566,21 @@
 
 .arc-footer:empty {
   display: none;
+}
+
+.arc-hint {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  white-space: nowrap;
+}
+
+.arc-scope .arc-footer-button {
+  color: var(--arc-text-faint);
+}
+
+.arc-scope .arc-footer-button:hover {
+  color: var(--arc-text);
 }
 
 .arc-footer kbd,
@@ -569,6 +627,11 @@
 .arc-settings-title {
   font-size: 14px;
   font-weight: 600;
+}
+
+.arc-settings-title-wrap {
+  min-width: 0;
+  overflow-wrap: anywhere;
 }
 
 .arc-settings-desc {
@@ -663,6 +726,17 @@
 
 .arc-button:hover {
   filter: brightness(1.1);
+}
+
+.arc-button-secondary {
+  background: var(--arc-bg-raised);
+  color: var(--arc-text-muted);
+  border: 1px solid var(--arc-border-strong);
+}
+
+.arc-button-danger {
+  background: var(--arc-danger);
+  color: var(--arc-bg);
 }
 
 /* ---------------------------------------------------------------------------

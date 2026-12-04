@@ -275,7 +275,8 @@ async function main() {
       await sleep(100);
       await pageB.bringToFront();
       await pageB.focus('#field');
-      await pageB.keyboard.down('Control'); // the user is holding the shortcut modifier (Ctrl+Q)
+      // the user is holding the shortcut modifier (Alt+Tab)
+      await pageB.keyboard.down('Alt');
       await command('quick-switch', tabB.id);
       const state = await waitFor(() => pageB.evaluate(PALETTE_STATE).then(s => s?.switching ? s : null), 'switcher visible');
       assert.equal(state.rows[0].badge, 'Current');
@@ -286,7 +287,7 @@ async function main() {
       await pageB.keyboard.press('ArrowUp');
       await waitFor(() => pageB.evaluate(PALETTE_STATE).then(s => s?.rows[1]?.selected), 'arrow up');
       const expected = cycled.rows[1].title;
-      await pageB.keyboard.up('Control');
+      await pageB.keyboard.up('Alt');
       const active = await waitFor(async () => { const t = await activeTab(); return t.id !== tabB.id ? t : null; }, 'switched on release');
       const activeTitle = await worker.evaluate(id => chrome.tabs.get(id).then(t => t.title), active.id);
       assert.equal(activeTitle, expected);

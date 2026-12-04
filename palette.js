@@ -36,13 +36,14 @@
     return BLANK_TAB_URLS.has((url || '').replace(/\/+$/, ''));
   }
   const IS_MAC = /Mac|iPhone|iPad/.test(navigator.platform);
-  // The manifest's suggested key, used when the browser has not bound the command.
+  // Used when the browser has not bound the command; the manifest suggests one
+  // (Alt+Tab everywhere), so this is the display-only default.
   function switchSuggestion() {
     try {
       const suggested = chrome.runtime.getManifest().commands?.['quick-switch']?.suggested_key;
-      return (IS_MAC ? suggested?.mac : suggested?.default) || 'Ctrl+Q';
+      return (IS_MAC ? suggested?.mac : suggested?.default) || 'Alt+Tab';
     } catch {
-      return 'Ctrl+Q';
+      return 'Alt+Tab';
     }
   }
   function switchSuggestionModifiers() {
@@ -1131,7 +1132,7 @@
       return;
     }
     const key = event.key;
-    const switchKey = state.switchShortcut?.key || 'q';
+    const switchKey = state.switchShortcut?.key || 'tab';
     if (key === 'Escape') cancelSwitch();
     else if (key === 'Enter') commitSwitch();
     else if (key === 'ArrowDown' || (key === 'Tab' && !event.shiftKey)) move(1, { wrap: true });
@@ -1231,13 +1232,16 @@
 
     panel.append(el('div', 'arc-settings-section', 'Keyboard shortcuts'));
     panel.append(shortcutRow('Command palette', shortcut('toggle-palette')));
-    panel.append(shortcutRow('Quick tab switch', shortcut('quick-switch')));
+    const quickSwitch = shortcut('quick-switch');
+    panel.append(shortcutRow('Quick tab switch', quickSwitch || ''));
     const configure = el('button', 'arc-button', 'Configure shortcuts in Chrome');
     configure.type = 'button';
     configure.addEventListener('click', openShortcuts);
     panel.append(configure);
     const hint = el('p', 'arc-settings-hint');
-    hint.textContent = 'Chrome decides which keys each shortcut uses — rebind the quick switch in Chrome (e.g. to Alt+Tab) and the palette adapts automatically.';
+    hint.textContent = quickSwitch
+      ? `Quick tab switch is bound to ${quickSwitch} — the palette adapts automatically. Rebind it in Chrome to change it.`
+      : 'Not bound — the default is Alt+Tab. Set your own key in Chrome and the palette adapts automatically.';
     panel.append(hint);
 
     panel.append(el('div', 'arc-settings-section', 'Search'));

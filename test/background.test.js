@@ -118,13 +118,13 @@ test('quick-switch shortcut parsing covers multi-modifier labels and falls back 
   assert.equal(shortcut.key, 'q');
   assert.equal(shortcut.label, 'MacCtrl+Q');
 
-  // No bound shortcut: fall back to the manifest's suggested key. The harness has
-  // no navigator, so the non-mac default (Ctrl+Q) is deterministic here.
+  // No bound shortcut: fall back to the manifest's suggested key. The harness
+  // has no navigator, so the non-mac default (Alt+Tab) is deterministic here.
   await setShortcut('');
   shortcut = await context.getSwitchShortcut();
-  assert.deepEqual([...shortcut.modifiers], ['Control']);
-  assert.equal(shortcut.key, 'q');
-  assert.equal(shortcut.label, 'Ctrl+Q');
+  assert.deepEqual([...shortcut.modifiers], ['Alt']);
+  assert.equal(shortcut.key, 'tab');
+  assert.equal(shortcut.label, 'Alt+Tab');
 });
 
 test('scopes isolate sources, include overlapping history and cap results at nine', async () => {

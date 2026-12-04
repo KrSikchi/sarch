@@ -48,11 +48,11 @@ Press `→` on a workspace to open, rename, replace its saved tabs with the curr
 
 ### Quick tab switcher
 
-`Ctrl+Q` (all platforms)
+`Alt+Tab` (all platforms)
 
 Works like `Cmd+Tab` for apps. Tap it to bounce to the previous tab. Hold the shortcut and keep tapping it to walk further back through your most recently used tabs — `⇧` with the shortcut key (or `↑`) to go the other way — then release the modifier to switch. `Esc` cancels.
 
-The quick-switch key is chosen in Chrome — `chrome://extensions/shortcuts` — which is why the palette reads it live each time it opens. If you prefer `Alt+Tab` (or anything else), rebind `quick-switch` there; the palette picks up the new binding automatically.
+The quick-switch key is a choice you make in Chrome — `chrome://extensions/shortcuts` — which is why the palette reads it live each time it opens. The manifest's suggested default is `Alt+Tab` on every platform; if you prefer something else (e.g. `Alt+Q`), rebind `quick-switch` there and the palette picks up the new binding automatically.
 
 The order is tracked per window and survives Chrome suspending the extension, so "the tab I was just on" is always the second entry.
 
@@ -80,7 +80,7 @@ Arc is not on the Chrome Web Store. Load it as an unpacked extension:
 2. On macOS run `./install.sh`. It copies the folder path to your clipboard and opens `chrome://extensions`.
    Elsewhere, open `chrome://extensions` yourself.
 3. Turn on **Developer mode**, click **Load unpacked**, pick the folder.
-4. Check `chrome://extensions/shortcuts`. Chrome only assigns the suggested keys if nothing else uses them, and the palette will nag you until both are set.
+4. Check `chrome://extensions/shortcuts`. The command palette has a suggested key (`Ctrl+Shift+K`); quick switch defaults to `Alt+Tab`. Rebind either there if the default is not your pick.
 
 To update, `git pull` and click the reload icon on the Arc card (or run the **Reload Extension** action). Needs Chrome 121 or newer.
 
@@ -124,7 +124,7 @@ No host permissions, no network requests other than navigations you ask for.
 This is a personal fork of the upstream "Arc for Chrome" extension. It intentionally diverges in two places:
 
 - **Translucent theme** — the theme menu has an extra `Translucent` option: a blurred, translucent panel over a dimmed backdrop, with a gradient selected row and an accent bar. The default theme stays solid (dark, light or system).
-- **Shortcut parsing** — the quick-switch shortcut key is parsed from the combo string instead of its last alphanumeric character, so multi-modifier labels like `Alt+Tab` resolve correctly. Together with Chrome's shortcut rebinding (`chrome://extensions/shortcuts`), this makes the quick-switch key an optional choice rather than a hardcoded default — rebind it there to try `Alt+Tab` or any other key.
+- **Shortcut parsing** — the quick-switch shortcut key is parsed from the combo string instead of its last alphanumeric character, so multi-modifier labels like `Alt+Tab` resolve correctly. Together with Chrome's shortcut rebinding (`chrome://extensions/shortcuts`), this makes the quick-switch key an optional choice — the default is `Alt+Tab` (every platform), rebind it there to try another key.
 
 Everything else follows the upstream code line for line, and search, actions and workspace behavior is shared from the same `search.js`, so the fork can be resynced with upstream when it changes.
 

@@ -709,19 +709,21 @@ function isMacLike() {
 
 function parseShortcut(label) {
   const modifiers = SHORTCUT_MODIFIERS.filter(([re]) => re.test(label.replace(/MacCtrl/i, 'Ctrl'))).map(([, name]) => name);
-  const key = (label.match(/([^+]+)$/)?.[1] || 'q').toLowerCase();
+  const key = (label.match(/([^+]+)$/)?.[1] || 'tab').toLowerCase();
   return { modifiers: modifiers.length ? modifiers : ['Control'], key, label };
 }
 
-// The suggested key is the manifest's fallback when the user has not bound the
-// command; the browser may not have assigned one yet (chrome://extensions/shortcuts).
+// Display fallback when the command is not bound: the manifest's suggested key
+// (Alt+Tab on every platform), so the palette shows what Chrome would actually
+// use by default. A live binding (chrome://extensions/shortcuts) always
+// takes precedence.
 function fallbackShortcut() {
   try {
     const suggested = chrome.runtime.getManifest().commands?.['quick-switch']?.suggested_key;
-    const label = (isMacLike() ? suggested?.mac : suggested?.default) || 'Ctrl+Q';
+    const label = (isMacLike() ? suggested?.mac : suggested?.default) || 'Alt+Tab';
     return parseShortcut(label);
   } catch {
-    return parseShortcut('Ctrl+Q');
+    return parseShortcut('Alt+Tab');
   }
 }
 

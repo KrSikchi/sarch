@@ -19,6 +19,7 @@ No build step, no dependencies, no analytics. A handful of plain files.
 - A site that is both open and bookmarked shows up twice: the tab (jump to it) and the bookmark (open a fresh copy).
 - Bookmark title matches rank above address-only matches, both in normal searches and in `@bookmarks`.
 - Abbreviations work: `gcal` finds "Google Calendar".
+- When there are matches, a **Search on {engine}** row appears at the bottom of the results — the default search engine, with the query shown. Press `Shift+Enter` (or click the row) to search the web; use `Enter` for the matched result. Scoped searches stay in the palette.
 - No match? In an unscoped search, `Enter` opens the text as a URL if it looks like one, otherwise searches with your chosen engine. Scoped searches stay in the palette.
 - Every source (recent tabs, favorites, recently closed, tabs, bookmarks, actions, history, workspaces) can be shown in the empty home view and/or in searches independently — or hidden entirely — from the **Settings** panel. Each visible source also has its own per-side count (home and search separately, 3–10), and scoped `@…` searches respect both the visibility and the count. An untouched install shows exactly what it showed before: recent tabs, favorites and recently closed in the home view, and all search groups when typing.
 - Works on every page. On a **blank new tab** or a `chrome://` page it opens as the toolbar popup, which is the only place Chrome lets keyboard focus leave the omnibox (see [How it works](#how-it-works)).
@@ -28,9 +29,9 @@ No build step, no dependencies, no analytics. A handful of plain files.
 | Key | Action |
 |-----|--------|
 | `↑` `↓` / `Tab` `⇧Tab` / `Ctrl+N` `Ctrl+P` | Move selection |
-| `Enter` | Switch to tab, open bookmark or history entry, reopen closed tab, run action |
+| `Enter` | Switch to tab, open bookmark or history entry, reopen closed tab, run action — in the current tab |
 | `⌘1`–`⌘9` (`Ctrl+1`–`Ctrl+9` elsewhere) | Jump to that result. Hold the modifier to see the numbers |
-| `⇧Enter` | Open bookmark in the current tab instead of a new one |
+| `⇧Enter` | Search on the default search engine |
 | `Tab` on an action with settings | Open its settings |
 | `→` on a result | Open its action menu |
 | `←` / `Esc` in an action menu | Return to the search |

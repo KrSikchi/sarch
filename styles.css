@@ -511,6 +511,32 @@
   color: var(--arc-text-faint);
 }
 
+/* The fallback row pinned below the matched results, offering the web search. */
+.arc-row-search {
+  margin-top: 4px;
+  border-top: 1px solid var(--arc-border);
+  padding-top: 12px;
+  color: var(--arc-text-muted);
+}
+
+.arc-row-search .arc-title {
+  color: var(--arc-text-muted);
+}
+
+.arc-row-search .arc-subtitle {
+  color: var(--arc-text-faint);
+}
+
+.arc-row-search.is-selected {
+  background: var(--arc-selected);
+  color: var(--arc-text);
+}
+
+.arc-row-search.is-selected .arc-title,
+.arc-row-search.is-selected .arc-subtitle {
+  color: var(--arc-text);
+}
+
 /* ---------------------------------------------------------------------------
    Banner (shortcuts not configured)
    --------------------------------------------------------------------------- */

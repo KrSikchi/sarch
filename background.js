@@ -1,32 +1,17 @@
 // Arc - Background Service Worker
 importScripts('search.js');
 
-const { rank, isLikelyUrl, toNavigableUrl, getHost, parseQuery, SCOPES } = self.ArcSearch;
+const { rank, isLikelyUrl, toNavigableUrl, getHost, parseQuery, SCOPES, SEARCH_ENGINE_LIST, BLANK_TAB_URLS } = self.ArcSearch;
 
 const PALETTE_URL = chrome.runtime.getURL('palette.html');
 const EXTENSION_ORIGIN = chrome.runtime.getURL('');
-const NEW_TAB_URLS = new Set([
-  '',
-  'about:blank',
-  'chrome://newtab',
-  'chrome://new-tab-page',
-  'chrome://new-tab-page-third-party',
-  'edge://newtab'
-]);
+const BLANK_TAB_SET = new Set(BLANK_TAB_URLS);
 
 const LIMITS = { tabs: 10, bookmarks: 10, actions: 5, closed: 5, history: 6, recents: 5, favorites: 8, homeClosed: 3 };
 
-const SEARCH_ENGINES = {
-  google: 'https://www.google.com/search?q=',
-  duckduckgo: 'https://duckduckgo.com/?q=',
-  bing: 'https://www.bing.com/search?q=',
-  brave: 'https://search.brave.com/search?q=',
-  ecosia: 'https://www.ecosia.org/search?q=',
-  perplexity: 'https://www.perplexity.ai/search?q=',
-  chatgpt: 'https://chatgpt.com/?q=',
-  gemini: 'https://gemini.google.com/app?q=',
-  claude: 'https://claude.ai/new?q='
-};
+function searchEngineUrl(id) {
+  return (SEARCH_ENGINE_LIST.find(engine => engine.id === id) || SEARCH_ENGINE_LIST[0]).url;
+}
 
 const ACTIONS = [
   { id: 'save-workspace', type: 'action', title: 'Save Workspace', description: 'Save this window’s tabs as a named workspace', icon: '▣', keywords: ['save', 'workspace', 'session'] },
@@ -432,7 +417,7 @@ async function handleNavigate({ query, disposition = 'newTab' }, ctx) {
     url = toNavigableUrl(q);
   } else {
     const { searchEngine = 'google' } = await chrome.storage.sync.get('searchEngine');
-    url = (SEARCH_ENGINES[searchEngine] || SEARCH_ENGINES.google) + encodeURIComponent(q);
+    url = searchEngineUrl(searchEngine) + encodeURIComponent(q);
   }
   await navigateTo(url, disposition, ctx);
   return { success: true, url };
@@ -632,7 +617,7 @@ function normalizeUrl(url) {
 }
 
 function isBlankTab(url) {
-  return NEW_TAB_URLS.has(normalizeUrl(url));
+  return BLANK_TAB_SET.has(normalizeUrl(url));
 }
 
 function isInjectable(url) {
@@ -714,17 +699,40 @@ const SHORTCUT_MODIFIERS = [
   [/shift|⇧/i, 'Shift']
 ];
 
+function isMacLike() {
+  try {
+    return /Mac|iPhone|iPad/.test(navigator.platform || navigator.userAgent || '');
+  } catch {
+    return false;
+  }
+}
+
+function parseShortcut(label) {
+  const modifiers = SHORTCUT_MODIFIERS.filter(([re]) => re.test(label.replace(/MacCtrl/i, 'Ctrl'))).map(([, name]) => name);
+  const key = (label.match(/([^+]+)$/)?.[1] || 'q').toLowerCase();
+  return { modifiers: modifiers.length ? modifiers : ['Control'], key, label };
+}
+
+// The suggested key is the manifest's fallback when the user has not bound the
+// command; the browser may not have assigned one yet (chrome://extensions/shortcuts).
+function fallbackShortcut() {
+  try {
+    const suggested = chrome.runtime.getManifest().commands?.['quick-switch']?.suggested_key;
+    const label = (isMacLike() ? suggested?.mac : suggested?.default) || 'Ctrl+Q';
+    return parseShortcut(label);
+  } catch {
+    return parseShortcut('Ctrl+Q');
+  }
+}
+
 async function getSwitchShortcut() {
-  const fallback = { modifiers: ['Control'], key: 'q', label: 'Ctrl+Q' };
   try {
     const commands = await chrome.commands.getAll();
     const shortcut = commands.find(c => c.name === 'quick-switch')?.shortcut;
-    if (!shortcut) return fallback;
-    const modifiers = SHORTCUT_MODIFIERS.filter(([re]) => re.test(shortcut.replace(/MacCtrl/i, 'Ctrl'))).map(([, name]) => name);
-    const key = (shortcut.match(/([^+]+)$/)?.[1] || 'q').toLowerCase();
-    return { modifiers: modifiers.length ? modifiers : fallback.modifiers, key, label: shortcut };
+    if (!shortcut) return fallbackShortcut();
+    return parseShortcut(shortcut);
   } catch {
-    return fallback;
+    return fallbackShortcut();
   }
 }
 

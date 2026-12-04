@@ -28,7 +28,11 @@ function harness() {
       async setPopup(props) { calls.push(['setPopup', props]); },
       async openPopup(props) { calls.push(['openPopup', props]); }
     },
-    runtime: { getURL: path => 'chrome-extension://arc/' + path, onMessage: event },
+    runtime: {
+      getURL: path => 'chrome-extension://arc/' + path,
+      getManifest: () => JSON.parse(fs.readFileSync(require.resolve('../manifest.json'), 'utf8')),
+      onMessage: event
+    },
     storage: { local: area(local), session: area({}), sync: area({}) },
     tabs: {
       onActivated: event, onRemoved: event, onReplaced: event,
@@ -46,7 +50,7 @@ function harness() {
     bookmarks: { async getTree() { return [{ children: [{ id: '1', children: [{ id: 'b', title: 'Bravo Bookmark', url: tabs[1].url }] }] }]; } },
     history: { async search() { return [{ id: 'h', title: 'Bravo History', url: tabs[1].url, visitCount: 3, lastVisitTime: Date.now() }]; } },
     sessions: { async getRecentlyClosed() { return []; } },
-    commands: { onCommand: event }
+    commands: { onCommand: event, getAll: async () => [] }
   };
   const context = vm.createContext({ self: { ArcSearch: search }, chrome, crypto: webcrypto, importScripts() {}, console, URL, setTimeout });
   vm.runInContext(fs.readFileSync(require.resolve('../background.js'), 'utf8'), context);
@@ -90,6 +94,37 @@ test('failed injection uses the popup, and failed popup opening retains the pale
   await context.togglePalette({ id: 3, windowId: 10, index: 2, url: 'chrome://newtab/' });
   assert.equal(calls.find(c => c[0] === 'create')[1].url, 'chrome-extension://arc/palette.html?from=newtab');
   assert.equal(calls.find(c => c[0] === 'setPopup' && !c[1].popup)[1].tabId, 3);
+});
+
+test('quick-switch shortcut parsing covers multi-modifier labels and falls back to the manifest suggestion', async () => {
+  const { context, chrome } = harness();
+  const setShortcut = async shortcut => { chrome.commands.getAll = async () => [{ name: 'quick-switch', shortcut }]; };
+
+  await setShortcut('Alt+Tab');
+  let shortcut = await context.getSwitchShortcut();
+  assert.deepEqual([...shortcut.modifiers], ['Alt']);
+  assert.equal(shortcut.key, 'tab');
+  assert.equal(shortcut.label, 'Alt+Tab');
+
+  await setShortcut('Ctrl+Shift+Q');
+  shortcut = await context.getSwitchShortcut();
+  assert.deepEqual([...shortcut.modifiers], ['Control', 'Shift']);
+  assert.equal(shortcut.key, 'q');
+  assert.equal(shortcut.label, 'Ctrl+Shift+Q');
+
+  await setShortcut('MacCtrl+Q');
+  shortcut = await context.getSwitchShortcut();
+  assert.deepEqual([...shortcut.modifiers], ['Control']);
+  assert.equal(shortcut.key, 'q');
+  assert.equal(shortcut.label, 'MacCtrl+Q');
+
+  // No bound shortcut: fall back to the manifest's suggested key. The harness has
+  // no navigator, so the non-mac default (Ctrl+Q) is deterministic here.
+  await setShortcut('');
+  shortcut = await context.getSwitchShortcut();
+  assert.deepEqual([...shortcut.modifiers], ['Control']);
+  assert.equal(shortcut.key, 'q');
+  assert.equal(shortcut.label, 'Ctrl+Q');
 });
 
 test('scopes isolate sources, include overlapping history and cap results at nine', async () => {

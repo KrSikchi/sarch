@@ -36,7 +36,7 @@
     },
     "quick-switch": {
       "suggested_key": {
-        "default": "Alt+Tab",
+        "default": "Ctrl+Q",
         "mac": "Ctrl+Q"
       },
       "description": "Quick switch between recent tabs"

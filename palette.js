@@ -668,7 +668,7 @@
   }
 
   function searchOnEngine() {
-    send({ action: 'navigate', query: state.query, disposition: 'currentTab', forceEngine: true });
+    send({ action: 'navigate', query: state.query, disposition: dispositionFor(), forceEngine: true });
     finish();
   }
 
@@ -925,9 +925,8 @@
     return MODE === 'page' || (MODE === 'popup' && state.blankSource);
   }
 
-  // Bare Enter opens in the current tab (matched rows and the search row).
-  // The no-match URL fallback keeps its original default: new tab in the
-  // overlay, the current tab when it replaces the source tab.
+  // Where a bare Enter result opens: a new tab in the overlay, the current
+  // tab when it replaces the source tab. Enter now opens URL-ish results here.
   function dispositionFor() {
     if (MODE === 'overlay') return 'newTab';
     if (replacesSource()) return 'currentTab';
@@ -958,7 +957,7 @@
     send({
       action: 'open',
       result: item,
-      disposition: 'currentTab',
+      disposition: dispositionFor(),
       closeSource: replacesSource() && (item.type === 'tab' || item.type === 'closed')
     });
     finish();

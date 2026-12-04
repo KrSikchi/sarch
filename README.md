@@ -29,7 +29,7 @@ No build step, no dependencies, no analytics. A handful of plain files.
 | Key | Action |
 |-----|--------|
 | `↑` `↓` / `Tab` `⇧Tab` / `Ctrl+N` `Ctrl+P` | Move selection |
-| `Enter` | Switch to tab, open bookmark or history entry, reopen closed tab, run action — in the current tab |
+| `Enter` | Switch to tab, open bookmark or history entry, reopen closed tab, run action (new tab, or current tab in replacing modes) |
 | `⌘1`–`⌘9` (`Ctrl+1`–`Ctrl+9` elsewhere) | Jump to that result. Hold the modifier to see the numbers |
 | `⇧Enter` | Search on the default search engine |
 | `Tab` on an action with settings | Open its settings |

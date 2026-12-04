@@ -415,7 +415,7 @@
   }
 
   function subtitleFor(item) {
-    if (['action', 'workspace', 'scope'].includes(item.type)) return item.description;
+    if (['action', 'workspace', 'scope', 'search-engine'].includes(item.type)) return item.description;
     if (!item.host || item.title === item.host) return item.url;
     return item.host;
   }
@@ -428,15 +428,16 @@
 
   function createRow(item, index, tokens) {
     const row = el('div', 'arc-row');
+    if (item.type === 'search-engine') row.classList.add('arc-row-search');
     row.dataset.index = index;
     row.setAttribute('role', 'option');
 
-    if (index < resolveRenderCap()) {
+    if (item.type !== 'search-engine' && index < resolveRenderCap()) {
       row.classList.add('has-num');
       row.append(el('kbd', 'arc-num', `${IS_MAC ? JUMP_GLYPH : ''}${index + 1}`));
     }
 
-    if (['action', 'workspace', 'scope'].includes(item.type)) {
+    if (['action', 'workspace', 'scope', 'search-engine'].includes(item.type)) {
       row.append(el('span', 'arc-icon', item.icon));
     } else if (item.url) {
       const img = el('img', 'arc-favicon');
@@ -469,6 +470,8 @@
       row.append(el('span', 'arc-badge arc-badge-action', 'Workspace'));
     } else if (item.type === 'scope') {
       row.append(el('span', 'arc-badge', 'Scope'));
+    } else if (item.type === 'search-engine') {
+      row.append(el('span', 'arc-badge arc-badge-action', 'Search'));
     } else {
       row.append(el('span', 'arc-badge arc-badge-action', 'Action'));
     }
@@ -500,7 +503,12 @@
         fragment.append(createRow(item, index, tokens));
       }
     }
-    if (!state.items.length && state.query) {
+    const showSearchRow = state.view === 'list' && state.query && !isScopedSearch() && state.items.length > 0;
+    if (showSearchRow) {
+      const searchItem = createSearchEngineItem();
+      state.items.push(searchItem);
+      fragment.append(createRow(searchItem, state.items.length - 1, []));
+    } else if (!state.items.length && state.query) {
       fragment.append(el('div', 'arc-empty', isScopedSearch()
         ? 'No matches in this scope. Try another search or press Esc to clear.'
         : 'No matches. Press Enter to open as a URL or search the web.'));
@@ -581,9 +589,7 @@
       if (state.numbered && state.items.length) parts.push(hint(`${JUMP_GLYPH}1-${Math.min(JUMP_COUNT, state.items.length)}`, 'jump'));
       else if (state.items.length > 1) parts.push(hint('↑↓', 'navigate'));
       if (item) {
-        parts.push(hint('↵', item.type === 'tab' ? 'switch' : item.type === 'action' ? 'run' : item.type === 'closed' ? 'reopen' : 'open'));
-        if (opensUrl(item) && MODE === 'overlay') parts.push(hint('⇧↵', 'open here'));
-        if (opensUrl(item) && replacesSource()) parts.push(hint('⇧↵', 'new tab'));
+        parts.push(hint('↵', item.type === 'search-engine' ? 'search' : item.type === 'tab' ? 'switch' : item.type === 'action' ? 'run' : item.type === 'closed' ? 'reopen' : 'open'));
         if (item.type === 'action' && item.hasSettings) parts.push(hint('⇥', 'settings'));
         if (hasResultActions(item)) parts.push(hint('→', 'actions'));
       } else if (state.query && !isScopedSearch()) {
@@ -591,6 +597,7 @@
       } else if (!state.query && state.missingShortcuts.length) {
         parts.push(hint('↵', 'set up shortcuts'));
       }
+      if (state.query && !isScopedSearch() && state.view === 'list') parts.push(hint('⇧↵', 'search'));
       parts.push(hint('esc', state.query ? 'clear' : MODE === 'page' ? 'back' : 'close'));
       if (!state.query) {
         const scopes = el('button', 'arc-footer-button');
@@ -642,6 +649,27 @@
 
   function resolveRenderCap() {
     return renderCap(state.settings.renderLimit);
+  }
+
+  // The fallback row pinned below the results: search the query on the
+  // default engine. It is not part of the render cap and never numbered.
+  function engineName() {
+    return SEARCH_ENGINE_LIST.find(engine => engine.id === state.settings.searchEngine)?.name || 'Search';
+  }
+
+  function createSearchEngineItem() {
+    return {
+      type: 'search-engine',
+      id: 'search-engine',
+      title: `Search on ${engineName()}`,
+      description: `“${state.query}”`,
+      icon: '⌕'
+    };
+  }
+
+  function searchOnEngine() {
+    send({ action: 'navigate', query: state.query, disposition: 'currentTab', forceEngine: true });
+    finish();
   }
 
   async function showHome() {
@@ -897,25 +925,29 @@
     return MODE === 'page' || (MODE === 'popup' && state.blankSource);
   }
 
-  function dispositionFor(alternate) {
-    if (MODE === 'overlay') return alternate ? 'currentTab' : 'newTab';
-    if (replacesSource()) return alternate ? 'newTab' : 'currentTab';
+  // Bare Enter opens in the current tab (matched rows and the search row).
+  // The no-match URL fallback keeps its original default: new tab in the
+  // overlay, the current tab when it replaces the source tab.
+  function dispositionFor() {
+    if (MODE === 'overlay') return 'newTab';
+    if (replacesSource()) return 'currentTab';
     return 'newTab';
   }
 
-  async function activate(index, { alternate = false } = {}) {
+  async function activate(index) {
     if (state.busy) return;
     const item = state.items[index];
     if (!item) {
       if (state.view !== 'list') return;
       if (state.query && !isScopedSearch()) {
-        send({ action: 'navigate', query: state.query, disposition: dispositionFor(alternate) });
+        send({ action: 'navigate', query: state.query, disposition: dispositionFor() });
         finish();
       } else if (!state.query && state.missingShortcuts.length) {
         openShortcuts();
       }
       return;
     }
+    if (item.type === 'search-engine') return searchOnEngine();
     if (item.type === 'scope') return setQuery(`@${item.id} `);
     if (item.type === 'workspace') return restoreWorkspace(item);
     if (item.resultAction) return runResultAction(item);
@@ -926,7 +958,7 @@
     send({
       action: 'open',
       result: item,
-      disposition: dispositionFor(alternate),
+      disposition: 'currentTab',
       closeSource: replacesSource() && (item.type === 'tab' || item.type === 'closed')
     });
     finish();
@@ -964,7 +996,7 @@
       showResultActions(state.items[state.selected]);
       return;
     }
-    activate(Number(row.dataset.index), { alternate: event.shiftKey });
+    activate(Number(row.dataset.index));
   }
 
   function onResultsHover(event) {
@@ -1023,7 +1055,7 @@
     } else if (/^[1-9]$/.test(event.key) && !event.altKey && !event.shiftKey) {
       event.preventDefault();
       const index = Number(event.key) - 1;
-      if (index < state.items.length) activate(index);
+      if (index < state.items.length && state.items[index].type !== 'search-engine') activate(index);
       return;
     }
 
@@ -1064,7 +1096,11 @@
         break;
       case 'Enter':
         event.preventDefault();
-        activate(state.selected, { alternate: event.shiftKey });
+        if (event.shiftKey && state.view === 'list' && state.query && !isScopedSearch()) {
+          searchOnEngine();
+          return;
+        }
+        activate(state.selected);
         break;
       case 'Tab':
         event.preventDefault();

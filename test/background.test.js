@@ -148,6 +148,20 @@ test('config helpers: defaults, visibility, clamps and render cap', () => {
   assert.equal(search.renderCap(12), 9);
 });
 
+test('navigate with forceEngine searches the engine even when the query looks like a URL', async () => {
+  const { context, calls } = harness();
+  await context.handleNavigate({ query: 'github.com', disposition: 'currentTab', forceEngine: true }, { tabId: 2, windowId: 10 });
+  const update = calls.find(c => c[0] === 'update');
+  assert.ok(update, 'expected the current tab to be navigated');
+  assert.ok(update[2].url.startsWith('https://www.google.com/search?q='), 'should search the default engine');
+  assert.equal(decodeURIComponent(update[2].url.split('q=')[1]), 'github.com');
+
+  const plain = harness();
+  await plain.context.handleNavigate({ query: 'github.com', disposition: 'currentTab' }, { tabId: 2, windowId: 10 });
+  const plainUpdate = plain.calls.find(c => c[0] === 'update');
+  assert.ok(plainUpdate[2].url.startsWith('https://github.com'), 'without forceEngine, a URL-like query opens directly');
+});
+
 test('home sources are configurable: visibility and per-side limits', async () => {
   const { context, chrome, ctx } = harness();
   const fakeTabs = [];

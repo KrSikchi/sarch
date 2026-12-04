@@ -460,12 +460,12 @@ async function restoreClosed(result, disposition, closeSource, ctx) {
   return { success: true, restored: true };
 }
 
-async function handleNavigate({ query, disposition = 'newTab' }, ctx) {
+async function handleNavigate({ query, disposition = 'newTab', forceEngine = false }, ctx) {
   if (parseQuery(query).scope || /^@\w*$/.test((query || '').trim())) return { success: false };
   const q = (query || '').trim();
   if (!q) return { success: false };
   let url;
-  if (isLikelyUrl(q)) {
+  if (isLikelyUrl(q) && !forceEngine) {
     url = toNavigableUrl(q);
   } else {
     const { searchEngine = 'google' } = await chrome.storage.sync.get('searchEngine');

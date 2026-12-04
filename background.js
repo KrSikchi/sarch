@@ -1,13 +1,11 @@
 // Arc - Background Service Worker
 importScripts('search.js');
 
-const { rank, isLikelyUrl, toNavigableUrl, getHost, parseQuery, SCOPES, SEARCH_ENGINE_LIST, BLANK_TAB_URLS } = self.ArcSearch;
+const { rank, isLikelyUrl, toNavigableUrl, getHost, parseQuery, SCOPES, SEARCH_ENGINE_LIST, BLANK_TAB_URLS, mergeSources, sourceVisible, sourceLimit } = self.ArcSearch;
 
 const PALETTE_URL = chrome.runtime.getURL('palette.html');
 const EXTENSION_ORIGIN = chrome.runtime.getURL('');
 const BLANK_TAB_SET = new Set(BLANK_TAB_URLS);
-
-const LIMITS = { tabs: 10, bookmarks: 10, actions: 5, closed: 5, history: 6, recents: 5, favorites: 8, homeClosed: 3 };
 
 function searchEngineUrl(id) {
   return (SEARCH_ENGINE_LIST.find(engine => engine.id === id) || SEARCH_ENGINE_LIST[0]).url;
@@ -259,14 +257,39 @@ function historyBoost(entry) {
 // Search
 // ---------------------------------------------------------------------------
 
+const SEARCH_GROUP_ORDER = ['workspaces', 'recents', 'tabs', 'favorites', 'bookmarks', 'actions', 'closed', 'history'];
+
+const GROUP_LABELS = {
+  recents: 'Recent tabs',
+  favorites: 'Favorites',
+  closed: 'Recently closed',
+  tabs: 'Tabs',
+  bookmarks: 'Bookmarks',
+  actions: 'Actions',
+  history: 'History',
+  workspaces: 'Workspaces'
+};
+
+async function readSearchSettings() {
+  try {
+    const stored = await chrome.storage.sync.get('sources');
+    return { sources: mergeSources(stored?.sources) };
+  } catch {
+    return { sources: mergeSources(null) };
+  }
+}
+
 async function handleSearch({ query }, ctx) {
   const { scope, query: q } = parseQuery(query);
+  const { sources } = await readSearchSettings();
   if (!scope && /^@\w*$/.test(q)) {
-    return { groups: [{ label: 'Search in', items: SCOPES.filter(s => s.startsWith(q.slice(1).toLowerCase())).map(s => ({
+    const visible = SCOPES.filter(s => sourceVisible(sources, s, 'search'));
+    return { groups: [{ label: 'Search in', items: visible.filter(s => s.startsWith(q.slice(1).toLowerCase())).map(s => ({
       type: 'scope', id: s, title: `@${s}`, description: `Search ${s === 'closed' ? 'recently closed tabs' : s}`, icon: '@'
     })) }] };
   }
   if (scope) {
+    if (!sourceVisible(sources, scope, 'search')) return { groups: [] };
     let items;
     switch (scope) {
       case 'tabs': items = await getMruTabs(ctx.windowId); break;
@@ -276,28 +299,33 @@ async function handleSearch({ query }, ctx) {
       case 'actions': items = ACTIONS; break;
       case 'workspaces': items = await getWorkspaces(); break;
     }
-    const matches = q ? rank(items, q, { limit: 9, boost: scope === 'history' ? historyBoost : undefined }) : items.slice(0, 9);
+    const limit = sourceLimit(sources, scope, 'search');
+    const matches = q ? rank(items, q, { limit, boost: scope === 'history' ? historyBoost : undefined }) : items.slice(0, limit);
     if (scope === 'workspaces' && !q) matches.unshift(ACTIONS.find(a => a.id === 'save-workspace'));
-    return { groups: [{ label: scope === 'closed' ? 'Recently closed' : scope[0].toUpperCase() + scope.slice(1), items: matches.slice(0, 9) }] };
+    return { groups: [{ label: GROUP_LABELS[scope] || (scope[0].toUpperCase() + scope.slice(1)), items: matches.slice(0, limit) }] };
   }
   if (!q) return { groups: [] };
 
-  const [tabs, { all: bookmarks }, closed, history, workspaces] = await Promise.all([
+  const [tabs, { favorites, all: bookmarks }, closed, history, workspaces] = await Promise.all([
     getMruTabs(ctx.windowId),
     getBookmarks(),
     getRecentlyClosed(),
-    getHistory(q),
-    getWorkspaces()
+    sourceVisible(sources, 'history', 'search') ? getHistory(q) : Promise.resolve([]),
+    sourceVisible(sources, 'workspaces', 'search') ? getWorkspaces() : Promise.resolve([])
   ]);
 
+  const recentTabItems = sourceVisible(sources, 'recents', 'search')
+    ? rank(tabs.filter(t => !t.active && t.id !== ctx.tabId && !isBlankTab(t.url)), q, { limit: sourceLimit(sources, 'recents', 'search'), boost: tab => Math.max(0, 6 - tab.mruIndex) })
+    : [];
   const tabItems = rank(tabs, q, {
-    limit: LIMITS.tabs,
+    limit: sourceLimit(sources, 'tabs', 'search'),
     boost: tab => Math.max(0, 6 - tab.mruIndex) // recently used tabs float up
   });
-  const bookmarkItems = rank(bookmarks, q, { limit: LIMITS.bookmarks });
-  const actionItems = rank(ACTIONS, q, { limit: LIMITS.actions });
+  const bookmarkItems = rank(bookmarks, q, { limit: sourceLimit(sources, 'bookmarks', 'search') });
+  const favoriteItems = rank(favorites, q, { limit: sourceLimit(sources, 'favorites', 'search') });
+  const actionItems = rank(ACTIONS, q, { limit: sourceLimit(sources, 'actions', 'search') });
   const closedItems = rank(closed, q, {
-    limit: LIMITS.closed,
+    limit: sourceLimit(sources, 'closed', 'search'),
     boost: tab => Math.max(0, 5 - tab.closedIndex) // the tab closed last is the likely one
   });
 
@@ -306,37 +334,61 @@ async function handleSearch({ query }, ctx) {
   const shown = new Set(
     [...tabs, ...bookmarkItems, ...closedItems].map(item => normalizeUrl(item.url))
   );
-  const historyItems = rank(
-    history.filter(entry => !shown.has(normalizeUrl(entry.url))),
-    q,
-    { limit: LIMITS.history, boost: historyBoost }
-  );
+  const historyItems = history.length
+    ? rank(history.filter(entry => !shown.has(normalizeUrl(entry.url))), q, { limit: sourceLimit(sources, 'history', 'search'), boost: historyBoost })
+    : [];
+  const workspaceItems = workspaces.length ? rank(workspaces, q, { limit: sourceLimit(sources, 'workspaces', 'search') }) : [];
 
-  return {
-    groups: [
-      { id: 'workspaces', label: 'Workspaces', items: rank(workspaces, q, { limit: 9 }) },
-      { id: 'tabs', label: 'Tabs', items: tabItems },
-      { id: 'bookmarks', label: 'Bookmarks', items: bookmarkItems },
-      { id: 'actions', label: 'Actions', items: actionItems },
-      { id: 'closed', label: 'Recently closed', items: closedItems },
-      { id: 'history', label: 'History', items: historyItems }
-    ].filter(g => g.items.length)
-  };
+  const groups = [];
+  for (const id of SEARCH_GROUP_ORDER) {
+    if (!sourceVisible(sources, id, 'search')) continue;
+    const items = id === 'workspaces' ? workspaceItems
+      : id === 'recents' ? recentTabItems
+      : id === 'tabs' ? tabItems
+      : id === 'favorites' ? favoriteItems
+      : id === 'bookmarks' ? bookmarkItems
+      : id === 'actions' ? actionItems
+      : id === 'closed' ? closedItems
+      : id === 'history' ? historyItems
+      : [];
+    if (items.length) groups.push({ id, label: GROUP_LABELS[id], items });
+  }
+  return { groups };
 }
 
 // Shown when the palette opens with an empty query.
 async function handleHome(_msg, ctx) {
-  const [tabs, { favorites }, closed] = await Promise.all([getMruTabs(ctx.windowId), getBookmarks(), getRecentlyClosed()]);
+  const { sources } = await readSearchSettings();
+  const [tabs, { favorites, all: bookmarks }, closed, history, workspaces] = await Promise.all([
+    getMruTabs(ctx.windowId),
+    getBookmarks(),
+    getRecentlyClosed(),
+    sourceVisible(sources, 'history', 'home') ? getHistory('') : Promise.resolve([]),
+    sourceVisible(sources, 'workspaces', 'home') ? getWorkspaces() : Promise.resolve([])
+  ]);
   const recents = tabs
     .filter(t => !t.active && t.id !== ctx.tabId && !isBlankTab(t.url))
-    .slice(0, LIMITS.recents);
-  return {
-    groups: [
-      { id: 'recent', label: 'Recent tabs', items: recents },
-      { id: 'favorites', label: 'Favorites', items: favorites.slice(0, LIMITS.favorites) },
-      { id: 'closed', label: 'Recently closed', items: closed.slice(0, LIMITS.homeClosed) }
-    ].filter(g => g.items.length)
-  };
+    .slice(0, sourceLimit(sources, 'recents', 'home'));
+  const historyItems = history
+    .sort((a, b) => (b.lastVisitTime || 0) - (a.lastVisitTime || 0))
+    .slice(0, sourceLimit(sources, 'history', 'home'));
+  const sections = [
+    ['recents', recents],
+    ['favorites', favorites.slice(0, sourceLimit(sources, 'favorites', 'home'))],
+    ['closed', closed.slice(0, sourceLimit(sources, 'closed', 'home'))],
+    ['tabs', tabs.slice(0, sourceLimit(sources, 'tabs', 'home'))],
+    ['bookmarks', bookmarks.slice(0, sourceLimit(sources, 'bookmarks', 'home'))],
+    ['history', historyItems],
+    ['workspaces', workspaces.slice(0, sourceLimit(sources, 'workspaces', 'home'))],
+    ['actions', ACTIONS.slice(0, sourceLimit(sources, 'actions', 'home'))]
+  ];
+  const groups = [];
+  for (const [id, items] of sections) {
+    if (!sourceVisible(sources, id, 'home') || !items.length) continue;
+    // The untouched home view's recent-tabs group id was 'recent'; keep it.
+    groups.push({ id: id === 'recents' ? 'recent' : id, label: GROUP_LABELS[id], items });
+  }
+  return { groups };
 }
 
 // ---------------------------------------------------------------------------

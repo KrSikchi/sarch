@@ -13,7 +13,7 @@
   const MODE = IS_EXTENSION_PAGE ? document.body?.dataset.mode || 'page' : 'overlay';
   const PAGE_FROM = IS_EXTENSION_PAGE ? new URLSearchParams(location.search).get('from') || '' : '';
   const FAVICON_BASE = chrome.runtime.getURL('/_favicon/');
-  const { parseQuery, tokenize, SEARCH_ENGINE_LIST, BLANK_TAB_URLS: BLANK_TAB_URL_LIST } = globalThis.ArcSearch;
+  const { parseQuery, tokenize, SEARCH_ENGINE_LIST, BLANK_TAB_URLS: BLANK_TAB_URL_LIST, SOURCES, DEFAULT_SOURCES, renderCap } = globalThis.ArcSearch;
 
   // The isolated world survives an extension reload but its chrome.* bindings do not.
   // Tear down any instance a previous version of this script left behind.
@@ -21,7 +21,18 @@
     try { globalThis.__arc.destroy(); } catch { /* ignore */ }
   }
 
-  const DEFAULT_SETTINGS = { searchEngine: 'google', resetUrl: '', theme: 'dark' };
+  const DEFAULT_SETTINGS = { searchEngine: 'google', resetUrl: '', theme: 'dark', sources: null, renderLimit: null };
+  const VISIBILITY_OPTIONS = [['both', 'Both'], ['home', 'Home only'], ['search', 'Search only'], ['never', 'Never']];
+  const SOURCE_LABELS = {
+    recents: 'Recent tabs',
+    favorites: 'Favorites',
+    closed: 'Recently closed',
+    tabs: 'Tabs',
+    bookmarks: 'Bookmarks',
+    actions: 'Actions',
+    history: 'History',
+    workspaces: 'Workspaces'
+  };
   const SEARCH_ENGINES = SEARCH_ENGINE_LIST.map(engine => [engine.id, engine.name]);
   const THEMES = [
     ['dark', 'Dark'],
@@ -420,7 +431,7 @@
     row.dataset.index = index;
     row.setAttribute('role', 'option');
 
-    if (index < JUMP_COUNT) {
+    if (index < resolveRenderCap()) {
       row.classList.add('has-num');
       row.append(el('kbd', 'arc-num', `${IS_MAC ? JUMP_GLYPH : ''}${index + 1}`));
     }
@@ -475,7 +486,7 @@
   function renderGroups(groups, tokens = []) {
     if (state.view === 'list') state.groups = groups;
     state.items = [];
-    const limit = state.view === 'switch' ? Infinity : JUMP_COUNT;
+    const limit = state.view === 'switch' ? Infinity : resolveRenderCap();
     const fragment = document.createDocumentFragment();
     if (state.view === 'resultActions') {
       fragment.append(settingsHeader(state.actionTarget.title, 'Actions for this result', () => backToResults()));
@@ -628,6 +639,10 @@
   // ---------------------------------------------------------------------------
   // Views: home / search
   // ---------------------------------------------------------------------------
+
+  function resolveRenderCap() {
+    return renderCap(state.settings.renderLimit);
+  }
 
   async function showHome() {
     state.view = 'list';
@@ -1219,6 +1234,73 @@
     return row;
   }
 
+  function countOptions(defaultLimit) {
+    const options = [['', `Default (${defaultLimit})`]];
+    for (let n = 3; n <= 10; n++) options.push([String(n), String(n)]);
+    return options;
+  }
+
+  function updateSource(id, patch) {
+    const stored = JSON.parse(JSON.stringify(state.settings.sources?.[id] || {}));
+    if (patch.visibility !== undefined) stored.visibility = patch.visibility;
+    for (const side of ['home', 'search']) {
+      const key = `${side}Limit`;
+      if (!(key in patch)) continue;
+      if (patch[key] === null) delete stored[key];
+      else stored[key] = Math.min(10, Math.max(3, Math.round(patch[key])));
+    }
+    state.settings.sources = { ...(state.settings.sources || {}), [id]: stored };
+    saveSetting('sources', state.settings.sources);
+    if (patch.visibility !== undefined) refreshSearchHome();
+  }
+
+  function updateRenderLimit(value) {
+    state.settings.renderLimit = value === '' || value == null ? null : Math.min(9, Math.max(3, Math.round(Number(value))));
+    saveSetting('renderLimit', state.settings.renderLimit);
+  }
+
+  function sourceRow(id) {
+    const def = DEFAULT_SOURCES[id];
+    const stored = (state.settings.sources || {})[id] || {};
+    const vis = stored.visibility || def.visibility;
+    return selectRow(SOURCE_LABELS[id] || id, VISIBILITY_OPTIONS, vis,
+      v => updateSource(id, { visibility: v }));
+  }
+
+  function countRow(id, side) {
+    const def = side === 'home' ? DEFAULT_SOURCES[id].homeLimit : DEFAULT_SOURCES[id].searchLimit;
+    const stored = (state.settings.sources || {})[id] || {};
+    const raw = stored[`${side}Limit`];
+    const value = raw === undefined ? '' : String(raw);
+    return selectRow(side === 'home' ? 'Home' : 'Search', countOptions(def), value,
+      v => updateSource(id, { [`${side}Limit`]: v === '' ? null : Number(v) }));
+  }
+
+  function renderSearchHomeRows() {
+    const fragment = document.createDocumentFragment();
+    fragment.append(el('div', 'arc-settings-section', 'Search & home'));
+    const storedSources = state.settings.sources || {};
+    for (const id of SOURCES) {
+      const vis = storedSources[id]?.visibility || DEFAULT_SOURCES[id].visibility;
+      fragment.append(sourceRow(id));
+      if (vis === 'both' || vis === 'home') fragment.append(countRow(id, 'home'));
+      if (vis === 'both' || vis === 'search') fragment.append(countRow(id, 'search'));
+    }
+    fragment.append(selectRow('Rows shown', [['', 'Default (9)'], ...[3, 4, 5, 6, 7, 8, 9].map(n => [String(n), String(n)])],
+      state.settings.renderLimit === null || state.settings.renderLimit === undefined ? '' : String(state.settings.renderLimit),
+      v => updateRenderLimit(v)));
+    return fragment;
+  }
+
+  let searchHomeContainer = null;
+  function renderSearchHome() {
+    if (!searchHomeContainer) return;
+    while (searchHomeContainer.firstChild) searchHomeContainer.removeChild(searchHomeContainer.firstChild);
+    searchHomeContainer.append(renderSearchHomeRows());
+  }
+  // Alias kept for updateSource/updateRenderLimit above.
+  function refreshSearchHome() { renderSearchHome(); }
+
   async function showSettings() {
     state.view = 'settings';
     state.seq++;
@@ -1246,6 +1328,10 @@
 
     panel.append(el('div', 'arc-settings-section', 'Search'));
     panel.append(selectRow('Search engine for queries with no match', SEARCH_ENGINES, state.settings.searchEngine, v => saveSetting('searchEngine', v)));
+
+    searchHomeContainer = el('div');
+    searchHomeContainer.append(renderSearchHomeRows());
+    panel.append(searchHomeContainer);
 
     panel.append(el('div', 'arc-settings-section', 'Appearance'));
     panel.append(selectRow('Theme', THEMES, state.settings.theme, v => saveSetting('theme', v)));

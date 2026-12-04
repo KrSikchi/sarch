@@ -127,6 +127,101 @@ test('quick-switch shortcut parsing covers multi-modifier labels and falls back 
   assert.equal(shortcut.label, 'Alt+Tab');
 });
 
+test('config helpers: defaults, visibility, clamps and render cap', () => {
+  const sources = search.mergeSources(null);
+  assert.equal(sources.closed.searchLimit, 5);
+  assert.equal(sources.closed.homeLimit, 3);
+  assert.equal(sources.recents.visibility, 'home');
+  assert.equal(search.sourceVisible(sources, 'recents', 'home'), true);
+  assert.equal(search.sourceVisible(sources, 'recents', 'search'), false);
+  assert.equal(search.sourceVisible(sources, 'favorites', 'search'), false);
+  assert.equal(search.sourceVisible(sources, 'workspaces', 'search'), true);
+  assert.equal(search.sourceLimit(sources, 'closed', 'home'), 3);
+  assert.equal(search.sourceLimit(sources, 'closed', 'search'), 5);
+  const custom = search.mergeSources({ history: { visibility: 'both', homeLimit: 1, searchLimit: 41 } });
+  assert.equal(custom.history.homeLimit, 3, 'counts clamp to the 3..10 range');
+  assert.equal(custom.history.searchLimit, 10);
+  assert.equal(custom.history.visibility, 'both');
+  assert.equal(search.sourceLimit(custom, 'history', 'home'), 3);
+  assert.equal(search.renderCap(null), 9);
+  assert.equal(search.renderCap(2), 3);
+  assert.equal(search.renderCap(12), 9);
+});
+
+test('home sources are configurable: visibility and per-side limits', async () => {
+  const { context, chrome, ctx } = harness();
+  const fakeTabs = [];
+  for (let i = 1; i <= 12; i++) {
+    fakeTabs.push({ type: 'tab', id: i, windowId: 10, title: `Tab ${i}`, url: `https://example.com/${i}`, active: i === 1, mruIndex: i });
+  }
+  context.getMruTabs = async () => fakeTabs;
+  context.getBookmarks = async () => ({ favorites: [{ type: 'bookmark', id: 'f', title: 'Favorite', url: 'https://favorite.example.com' }], all: [{ type: 'bookmark', id: 'f', title: 'Favorite', url: 'https://favorite.example.com' }] });
+  context.getRecentlyClosed = async () => [
+    { type: 'closed', id: 'c1', title: 'Closed 1', url: 'https://closed1.example.com', closedAt: 3, closedIndex: 0 },
+    { type: 'closed', id: 'c2', title: 'Closed 2', url: 'https://closed2.example.com', closedAt: 2, closedIndex: 1 },
+    { type: 'closed', id: 'c3', title: 'Closed 3', url: 'https://closed3.example.com', closedAt: 1, closedIndex: 2 },
+    { type: 'closed', id: 'c4', title: 'Closed 4', url: 'https://closed4.example.com', closedAt: 0, closedIndex: 3 }
+  ];
+
+  // Untouched = today's defaults
+  let home = await context.handleHome({}, ctx);
+  assert.deepEqual([...home.groups.map(g => g.id)], ['recent', 'favorites', 'closed']);
+  assert.ok(home.groups.find(g => g.id === 'recent').items.length <= 5);
+  assert.ok(home.groups.find(g => g.id === 'favorites').items.length <= 8);
+  assert.ok(home.groups.find(g => g.id === 'closed').items.length <= 3);
+
+  // Hide favorites, cap recents at 3, keep closed default (3)
+  await chrome.storage.sync.set({ sources: { favorites: { visibility: 'never' }, recents: { visibility: 'home', homeLimit: 3 } } });
+  home = await context.handleHome({}, ctx);
+  assert.ok(!home.groups.some(g => g.id === 'favorites'));
+  assert.equal(home.groups.find(g => g.id === 'recent').items.length, 3);
+  assert.equal(home.groups.find(g => g.id === 'closed').items.length, 3);
+
+  // Enable a search-side source in the home view
+  await chrome.storage.sync.set({ sources: { history: { visibility: 'both', homeLimit: 6, searchLimit: 6 } } });
+  home = await context.handleHome({}, ctx);
+  assert.ok(home.groups.some(g => g.id === 'history'));
+
+  // Hide a source entirely
+  await chrome.storage.sync.set({ sources: { closed: { visibility: 'never' } } });
+  home = await context.handleHome({}, ctx);
+  assert.ok(!home.groups.some(g => g.id === 'closed'));
+});
+
+test('search visibility and counts apply, and scoped search respects them', async () => {
+  const { context, chrome, ctx } = harness();
+  const fakeHistory = [
+    { id: 'h1', title: 'Bravo History 1', url: 'https://h1.example.com', visitCount: 3, lastVisitTime: 5 },
+    { id: 'h2', title: 'Bravo History 2', url: 'https://h2.example.com', visitCount: 3, lastVisitTime: 4 },
+    { id: 'h3', title: 'Bravo History 3', url: 'https://h3.example.com', visitCount: 3, lastVisitTime: 3 },
+    { id: 'h4', title: 'Bravo History 4', url: 'https://h4.example.com', visitCount: 3, lastVisitTime: 2 }
+  ];
+  context.getHistory = async () => fakeHistory;
+
+  // Untouched default search: the history group shows all matches (limit 6)
+  const defaultSearch = await context.handleSearch({ query: 'bravo' }, ctx);
+  assert.equal(defaultSearch.groups.find(g => g.id === 'history').items.length, 4);
+
+  // Configured per-side count applies in both unscoped and scoped search
+  await chrome.storage.sync.set({ sources: { history: { visibility: 'search', homeLimit: 6, searchLimit: 3 } } });
+  const unscoped = await context.handleSearch({ query: 'bravo' }, ctx);
+  assert.equal(unscoped.groups.find(g => g.id === 'history').items.length, 3);
+  const scoped = await context.handleSearch({ query: '@history bravo' }, ctx);
+  assert.equal(scoped.groups[0].items.length, 3);
+
+  // Hidden source: not in the scoped picker, not in a scoped search
+  await chrome.storage.sync.set({ sources: { workspaces: { visibility: 'never' } } });
+  const picker = await context.handleSearch({ query: '@' }, ctx);
+  assert.ok(!picker.groups[0].items.some(i => i.id === 'workspaces'));
+  const scopedHidden = await context.handleSearch({ query: '@workspaces' }, ctx);
+  assert.equal(scopedHidden.groups.length, 0);
+
+  // Home-only source: hidden in unscoped search groups
+  await chrome.storage.sync.set({ sources: { favorites: { visibility: 'home', homeLimit: 8, searchLimit: 8 } } });
+  const searchFavorites = await context.handleSearch({ query: 'bravo' }, ctx);
+  assert.ok(!searchFavorites.groups.some(g => g.id === 'favorites'));
+});
+
 test('scopes isolate sources, include overlapping history and cap results at nine', async () => {
   const { context, ctx, chrome } = harness();
   for (const [query, type] of [['@tabs bravo', 'tab'], ['@bookmarks bravo', 'bookmark'], ['@history bravo', 'history'], ['@actions', 'action']]) {

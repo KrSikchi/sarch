@@ -48,6 +48,69 @@
     'edge://newtab'
   ];
 
+  // ---------------------------------------------------------------------------
+  // Configurable home/search sources
+  //
+  // The home and search states both render sources: open tabs, bookmarks, history,
+  // recently closed tabs, actions and workspaces. Each source declares:
+  //   visibility - 'both' (home + search), 'home', 'search' or 'never'
+  //   homeLimit / searchLimit - rows shown when the source is visible, per side.
+  // The defaults reproduce the pre-config behavior, so an untouched install
+  // looks exactly as it did before. Per-side overrides are optional (3..10).
+  // ---------------------------------------------------------------------------
+  const SOURCES = ['recents', 'favorites', 'closed', 'tabs', 'bookmarks', 'actions', 'history', 'workspaces'];
+  const DEFAULT_SOURCES = {
+    recents:    { visibility: 'home',   homeLimit: 5,  searchLimit: 5 },
+    favorites:  { visibility: 'home',   homeLimit: 8,  searchLimit: 8 },
+    closed:     { visibility: 'both',   homeLimit: 3,  searchLimit: 5 },
+    tabs:       { visibility: 'search', homeLimit: 10, searchLimit: 10 },
+    bookmarks:  { visibility: 'search', homeLimit: 10, searchLimit: 10 },
+    actions:    { visibility: 'search', homeLimit: 5,  searchLimit: 5 },
+    history:    { visibility: 'search', homeLimit: 6,  searchLimit: 6 },
+    workspaces: { visibility: 'search', homeLimit: 9,  searchLimit: 9 }
+  };
+
+  function clampLimit(n, fallback) {
+    if (typeof n !== 'number' || !Number.isFinite(n)) return fallback;
+    return Math.min(10, Math.max(3, Math.round(n)));
+  }
+
+  // Merge stored settings into a complete, valid config (defaults for missing
+  // or non-numeric values). Home uses homeLimit, search uses searchLimit.
+  function mergeSources(stored) {
+    const out = {};
+    for (const id of SOURCES) {
+      const def = DEFAULT_SOURCES[id];
+      const s = (stored && stored[id]) || {};
+      out[id] = {
+        visibility: ['both', 'home', 'search', 'never'].includes(s.visibility) ? s.visibility : def.visibility,
+        homeLimit: clampLimit(s.homeLimit, def.homeLimit),
+        searchLimit: clampLimit(s.searchLimit, def.searchLimit)
+      };
+    }
+    return out;
+  }
+
+  // visibility of a source in a state ('home' | 'search')
+  function sourceVisible(sources, id, state) {
+    const vis = sources?.[id]?.visibility;
+    if (vis === 'never') return false;
+    return vis === 'both' || vis === state;
+  }
+
+  // configured row limit of a source in a state
+  function sourceLimit(sources, id, state) {
+    const s = sources?.[id];
+    const n = state === 'home' ? s?.homeLimit : s?.searchLimit;
+    return clampLimit(n, state === 'home' ? DEFAULT_SOURCES[id].homeLimit : DEFAULT_SOURCES[id].searchLimit);
+  }
+
+  // configurable render cap: 9 by default, clamped to 3..9
+  function renderCap(value) {
+    if (typeof value !== 'number' || !Number.isFinite(value)) return 9;
+    return Math.min(9, Math.max(3, Math.round(value)));
+  }
+
   function normalize(value) {
     return String(value || '').toLowerCase();
   }
@@ -202,7 +265,7 @@
     return /^[a-z][a-z0-9+.-]*:/i.test(s) ? s : 'https://' + s;
   }
 
-  const api = { SCOPES, parseQuery, tokenize, getHost, wordStart, fuzzy, score, rank, isLikelyUrl, toNavigableUrl, SEARCH_ENGINE_LIST, BLANK_TAB_URLS };
+  const api = { SCOPES, parseQuery, tokenize, getHost, wordStart, fuzzy, score, rank, isLikelyUrl, toNavigableUrl, SEARCH_ENGINE_LIST, BLANK_TAB_URLS, SOURCES, DEFAULT_SOURCES, mergeSources, sourceVisible, sourceLimit, renderCap };
   root.ArcSearch = api;
   if (typeof module !== 'undefined' && module.exports) module.exports = api;
 })(typeof self !== 'undefined' ? self : globalThis);

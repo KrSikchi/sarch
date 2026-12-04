@@ -15,11 +15,12 @@ No build step, no dependencies, no analytics. A handful of plain files.
 - Type **`@`** to choose a search scope, or enter one directly: `@tabs`, `@bookmarks`, `@history`, `@actions`, `@closed`, or `@workspaces`. For example, `@bookmarks github` keeps tabs from crowding out your bookmarks. A scope on its own shows its first nine entries.
 - Press **`→`** on a result (with the caret at the end of the search), or click its **`›`** button, to open its actions. Tabs support pin/unpin, mute/unmute, duplicate, move to a new window, copy URL, and close. Bookmarks, history and closed tabs support opening in a new tab/window and copying the URL. **`←`** or **`Esc`** returns to your search and selection.
 - Picking a **recently closed** tab restores it with its back/forward history, in the window it came from.
-- The palette shows up to nine results. Hold **`⌘`** (`Ctrl` on Windows and Linux) to show a number in place of each icon. Tap the digit to jump straight to that result without arrowing.
+- The palette shows up to nine results by default (configurable to 3–9). Hold **`⌘`** (`Ctrl` on Windows and Linux) to show a number in place of each icon. Tap the digit to jump straight to that result without arrowing.
 - A site that is both open and bookmarked shows up twice: the tab (jump to it) and the bookmark (open a fresh copy).
 - Bookmark title matches rank above address-only matches, both in normal searches and in `@bookmarks`.
 - Abbreviations work: `gcal` finds "Google Calendar".
 - No match? In an unscoped search, `Enter` opens the text as a URL if it looks like one, otherwise searches with your chosen engine. Scoped searches stay in the palette.
+- Every source (recent tabs, favorites, recently closed, tabs, bookmarks, actions, history, workspaces) can be shown in the empty home view and/or in searches independently — or hidden entirely — from the **Settings** panel. Each visible source also has its own per-side count (home and search separately, 3–10), and scoped `@…` searches respect both the visibility and the count. An untouched install shows exactly what it showed before: recent tabs, favorites and recently closed in the home view, and all search groups when typing.
 - Works on every page. On a **blank new tab** or a `chrome://` page it opens as the toolbar popup, which is the only place Chrome lets keyboard focus leave the omnibox (see [How it works](#how-it-works)).
 - Dark by default. Settings can switch it to light, follow the system, or use the translucent (glass) theme.
 - Both the keyboard shortcut and toolbar icon open the in-page palette on supported webpages. The toolbar popup is a fallback for new tabs and pages that cannot host the overlay.
@@ -64,13 +65,13 @@ Type the name (or a synonym) in the palette.
 |--------|--------------|
 | **Cleanup** | Closes tabs whose site is not bookmarked, and duplicate tabs of bookmarked sites. Keeps the tab you are on. |
 | **Reset** | Closes every tab in the window and opens your reset URL. `Tab` on it to change the URL. |
-| **Settings** | Search engine, theme (dark, light, system), reset URL, and a view of your shortcuts. |
+| **Settings** | Search engine, theme (dark, light, system), reset URL, source visibility and count controls, and a view of your shortcuts. |
 | **Save Workspace / Open Workspace** | Save the current window or browse saved workspaces. |
 | **Open Bookmarks / History / Downloads / Extensions / Passwords / Chrome Settings** | Jump to the matching `chrome://` page. |
 | **Configure Shortcuts** | Opens `chrome://extensions/shortcuts`. |
 | **Reload Extension** | Reloads the unpacked extension. Handy while hacking on it. |
 
-Settings sync with your Chrome profile.
+Settings sync with your Chrome profile. The source/count controls in Settings write `sources` and `renderLimit` to `chrome.storage.sync`; both are optional — leave them untouched and the palette behaves exactly as it did before the controls existed (default nine rows, today's per-side limits).
 
 ## Install
 

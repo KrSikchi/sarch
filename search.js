@@ -25,6 +25,29 @@
     titleContains: 140
   };
 
+  // Shared with the service worker and the palette UI: the search engines used for
+  // no-match queries (one source of truth), and the URLs treated as "blank tab".
+  const SEARCH_ENGINE_LIST = [
+    { id: 'google', name: 'Google', url: 'https://www.google.com/search?q=' },
+    { id: 'duckduckgo', name: 'DuckDuckGo', url: 'https://duckduckgo.com/?q=' },
+    { id: 'bing', name: 'Bing', url: 'https://www.bing.com/search?q=' },
+    { id: 'brave', name: 'Brave Search', url: 'https://search.brave.com/search?q=' },
+    { id: 'ecosia', name: 'Ecosia', url: 'https://www.ecosia.org/search?q=' },
+    { id: 'perplexity', name: 'Perplexity', url: 'https://www.perplexity.ai/search?q=' },
+    { id: 'chatgpt', name: 'ChatGPT', url: 'https://chatgpt.com/?q=' },
+    { id: 'gemini', name: 'Gemini', url: 'https://gemini.google.com/app?q=' },
+    { id: 'claude', name: 'Claude', url: 'https://claude.ai/new?q=' }
+  ];
+
+  const BLANK_TAB_URLS = [
+    '',
+    'about:blank',
+    'chrome://newtab',
+    'chrome://new-tab-page',
+    'chrome://new-tab-page-third-party',
+    'edge://newtab'
+  ];
+
   function normalize(value) {
     return String(value || '').toLowerCase();
   }
@@ -179,7 +202,7 @@
     return /^[a-z][a-z0-9+.-]*:/i.test(s) ? s : 'https://' + s;
   }
 
-  const api = { SCOPES, parseQuery, tokenize, getHost, wordStart, fuzzy, score, rank, isLikelyUrl, toNavigableUrl };
+  const api = { SCOPES, parseQuery, tokenize, getHost, wordStart, fuzzy, score, rank, isLikelyUrl, toNavigableUrl, SEARCH_ENGINE_LIST, BLANK_TAB_URLS };
   root.ArcSearch = api;
   if (typeof module !== 'undefined' && module.exports) module.exports = api;
 })(typeof self !== 'undefined' ? self : globalThis);

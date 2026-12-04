@@ -275,7 +275,7 @@ async function main() {
       await sleep(100);
       await pageB.bringToFront();
       await pageB.focus('#field');
-      await pageB.keyboard.down('Control'); // the user is holding the shortcut modifier
+      await pageB.keyboard.down('Control'); // the user is holding the shortcut modifier (Ctrl+Q)
       await command('quick-switch', tabB.id);
       const state = await waitFor(() => pageB.evaluate(PALETTE_STATE).then(s => s?.switching ? s : null), 'switcher visible');
       assert.equal(state.rows[0].badge, 'Current');

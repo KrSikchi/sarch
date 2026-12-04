@@ -2,7 +2,7 @@
 
 The parts of the [Arc browser](https://arc.net) worth keeping, as a small Chrome extension: a keyboard-first command palette for tabs, bookmarks and actions, and a hold-to-peek quick tab switcher.
 
-No build step, no dependencies, no analytics. Six files.
+No build step, no dependencies, no analytics. A handful of plain files.
 
 ## Features
 
@@ -21,7 +21,7 @@ No build step, no dependencies, no analytics. Six files.
 - Abbreviations work: `gcal` finds "Google Calendar".
 - No match? In an unscoped search, `Enter` opens the text as a URL if it looks like one, otherwise searches with your chosen engine. Scoped searches stay in the palette.
 - Works on every page. On a **blank new tab** or a `chrome://` page it opens as the toolbar popup, which is the only place Chrome lets keyboard focus leave the omnibox (see [How it works](#how-it-works)).
-- Dark by default. Settings can switch it to light or follow the system.
+- Dark by default. Settings can switch it to light, follow the system, or use the translucent (glass) theme.
 - Both the keyboard shortcut and toolbar icon open the in-page palette on supported webpages. The toolbar popup is a fallback for new tabs and pages that cannot host the overlay.
 
 | Key | Action |
@@ -50,7 +50,9 @@ Press `→` on a workspace to open, rename, replace its saved tabs with the curr
 
 `Ctrl+Q` (all platforms)
 
-Works like `Cmd+Tab` for apps. Tap it to bounce to the previous tab. Hold `Ctrl` and keep tapping `Q` to walk further back through your most recently used tabs, `⇧Q` or `↑` to go the other way, then release `Ctrl` to switch. `Esc` cancels.
+Works like `Cmd+Tab` for apps. Tap it to bounce to the previous tab. Hold the shortcut and keep tapping it to walk further back through your most recently used tabs — `⇧` with the shortcut key (or `↑`) to go the other way — then release the modifier to switch. `Esc` cancels.
+
+The quick-switch key is chosen in Chrome — `chrome://extensions/shortcuts` — which is why the palette reads it live each time it opens. If you prefer `Alt+Tab` (or anything else), rebind `quick-switch` there; the palette picks up the new binding automatically.
 
 The order is tracked per window and survives Chrome suspending the extension, so "the tab I was just on" is always the second entry.
 
@@ -116,6 +118,15 @@ A real shortcut press grants `activeTab`; a programmatic command does not, so th
 | `storage` | Settings (sync), MRU order (session), and saved workspaces (local) |
 
 No host permissions, no network requests other than navigations you ask for.
+
+## Fork notes
+
+This is a personal fork of the upstream "Arc for Chrome" extension. It intentionally diverges in two places:
+
+- **Translucent theme** — the theme menu has an extra `Translucent` option: a blurred, translucent panel over a dimmed backdrop, with a gradient selected row and an accent bar. The default theme stays solid (dark, light or system).
+- **Shortcut parsing** — the quick-switch shortcut key is parsed from the combo string instead of its last alphanumeric character, so multi-modifier labels like `Alt+Tab` resolve correctly. Together with Chrome's shortcut rebinding (`chrome://extensions/shortcuts`), this makes the quick-switch key an optional choice rather than a hardcoded default — rebind it there to try `Alt+Tab` or any other key.
+
+Everything else follows the upstream code line for line, and search, actions and workspace behavior is shared from the same `search.js`, so the fork can be resynced with upstream when it changes.
 
 ## Why "Arc"?
 

@@ -29,13 +29,8 @@
   --arc-warning-bg: rgba(251, 191, 36, 0.1);
   --arc-danger: #f87171;
   --arc-success: #4ade80;
-  --arc-shadow:
-    0 32px 64px -16px rgba(0, 0, 0, 0.6),
-    0 0 0 1px rgba(255, 255, 255, 0.09);
-  --arc-backdrop: rgba(0, 0, 0, 0.35);
-  --arc-panel-bg: rgba(22, 22, 26, 0.68);
-  --arc-blur: blur(28px) saturate(170%);
-  --arc-highlight: inset 0 1px 0 rgba(255, 255, 255, 0.09);
+  --arc-shadow: 0 25px 50px -12px rgba(0, 0, 0, 0.5), 0 0 0 1px rgba(255, 255, 255, 0.1);
+  --arc-backdrop: rgba(0, 0, 0, 0.5);
   --arc-page-bg:
     radial-gradient(ellipse at 50% 0%, rgba(99, 102, 241, 0.15) 0%, transparent 50%),
     radial-gradient(ellipse at 80% 20%, rgba(168, 85, 247, 0.1) 0%, transparent 40%),
@@ -78,9 +73,7 @@
   --arc-warning: #b45309;
   --arc-warning-bg: rgba(245, 158, 11, 0.12);
   --arc-shadow: 0 24px 64px -16px rgba(0, 0, 0, 0.35), 0 0 0 1px var(--arc-border);
-  --arc-backdrop: rgba(0, 0, 0, 0.18);
-  --arc-panel-bg: rgba(255, 255, 255, 0.7);
-  --arc-highlight: inset 0 1px 0 rgba(255, 255, 255, 0.9);
+  --arc-backdrop: rgba(0, 0, 0, 0.3);
   --arc-page-bg:
     radial-gradient(ellipse at 50% 0%, rgba(99, 102, 241, 0.14) 0%, transparent 55%),
     radial-gradient(ellipse at 85% 20%, rgba(168, 85, 247, 0.08) 0%, transparent 45%),
@@ -174,8 +167,6 @@
   position: absolute;
   inset: 0;
   background: var(--arc-backdrop);
-  -webkit-backdrop-filter: blur(8px) saturate(120%);
-  backdrop-filter: blur(8px) saturate(120%);
 }
 
 .arc-panel {
@@ -184,11 +175,9 @@
   flex-direction: column;
   width: min(620px, calc(100vw - 32px));
   max-height: min(600px, calc(100vh - 32px));
-  background: var(--arc-panel-bg);
-  -webkit-backdrop-filter: var(--arc-blur);
-  backdrop-filter: var(--arc-blur);
+  background: var(--arc-bg);
   border-radius: var(--arc-radius);
-  box-shadow: var(--arc-shadow), var(--arc-highlight);
+  box-shadow: var(--arc-shadow);
   overflow: hidden;
 }
 
@@ -232,9 +221,6 @@
   width: 100%;
   max-height: 560px;
   border-radius: 0;
-  background: var(--arc-bg);
-  -webkit-backdrop-filter: none;
-  backdrop-filter: none;
   box-shadow: none;
 }
 
@@ -259,7 +245,6 @@
   gap: 10px;
   padding: 14px 16px;
   border-bottom: 1px solid var(--arc-border);
-  background: linear-gradient(to bottom, rgba(255, 255, 255, 0.04), transparent);
   flex: none;
 }
 
@@ -281,9 +266,8 @@
   margin: 0;
   background: none;
   border: 0;
-  font-size: 18px;
+  font-size: 17px;
   font-weight: 400;
-  letter-spacing: -0.01em;
   color: var(--arc-text);
   caret-color: var(--arc-accent-text);
 }
@@ -376,16 +360,10 @@
   border-radius: 9px;
   cursor: default;
   user-select: none;
-  transition: background 100ms ease;
 }
 
 .arc-row.is-selected {
-  background: linear-gradient(
-    90deg,
-    color-mix(in srgb, var(--arc-accent) 24%, transparent),
-    var(--arc-selected) 70%
-  );
-  box-shadow: inset 2px 0 0 var(--arc-accent);
+  background: var(--arc-selected);
 }
 
 .arc-favicon,
@@ -399,7 +377,6 @@
 .arc-favicon {
   object-fit: contain;
   background: var(--arc-bg-raised);
-  box-shadow: 0 1px 2px rgba(0, 0, 0, 0.25);
   padding: 2px;
 }
 
@@ -581,7 +558,6 @@
   gap: 6px 16px;
   padding: 9px 16px;
   border-top: 1px solid var(--arc-border);
-  background: rgba(0, 0, 0, 0.12);
   font-size: 12px;
   color: var(--arc-text-faint);
   flex: none;
@@ -659,6 +635,12 @@
 }
 
 .arc-settings-desc {
+  font-size: 12px;
+  color: var(--arc-text-faint);
+}
+
+.arc-settings-hint {
+  margin: 8px 2px 0;
   font-size: 12px;
   color: var(--arc-text-faint);
 }
@@ -773,12 +755,10 @@
   bottom: 24px;
   z-index: 2147483647;
   padding: 10px 18px;
-  background: var(--arc-panel-bg);
-  -webkit-backdrop-filter: var(--arc-blur);
-  backdrop-filter: var(--arc-blur);
+  background: var(--arc-bg);
   color: var(--arc-text);
   border-radius: 10px;
-  box-shadow: var(--arc-shadow), var(--arc-highlight);
+  box-shadow: var(--arc-shadow);
   font-family: var(--arc-font);
   font-size: 13px;
   font-weight: 500;
@@ -794,10 +774,85 @@
   transform: translate(-50%, 0);
 }
 
+/* ---------------------------------------------------------------------------
+   Translucent theme (glass): blurred, translucent panel over a dimmed backdrop.
+   Enabled from the Theme menu; the default theme stays solid.
+   --------------------------------------------------------------------------- */
+.arc-scope[data-theme="translucent"] {
+  --arc-shadow:
+    0 32px 64px -16px rgba(0, 0, 0, 0.6),
+    0 0 0 1px rgba(255, 255, 255, 0.09);
+  --arc-backdrop: rgba(0, 0, 0, 0.35);
+  --arc-panel-bg: rgba(22, 22, 26, 0.68);
+  --arc-blur: blur(28px) saturate(170%);
+  color-scheme: dark;
+}
+
+.arc-scope[data-theme="translucent"] .arc-backdrop {
+  -webkit-backdrop-filter: blur(8px) saturate(120%);
+  backdrop-filter: blur(8px) saturate(120%);
+}
+
+.arc-scope[data-theme="translucent"] .arc-panel {
+  background: var(--arc-panel-bg);
+  -webkit-backdrop-filter: var(--arc-blur);
+  backdrop-filter: var(--arc-blur);
+  box-shadow: var(--arc-shadow), inset 0 1px 0 rgba(255, 255, 255, 0.09);
+}
+
+/* The popup stays solid: it lives inside the system chrome where blur is lost */
+.arc-scope[data-theme="translucent"][data-mode="popup"] .arc-panel {
+  background: var(--arc-bg);
+  -webkit-backdrop-filter: none;
+  backdrop-filter: none;
+  box-shadow: none;
+}
+
+.arc-scope[data-theme="translucent"] .arc-search {
+  background: linear-gradient(to bottom, rgba(255, 255, 255, 0.04), transparent);
+}
+
+.arc-scope[data-theme="translucent"] .arc-input {
+  font-size: 18px;
+  letter-spacing: -0.01em;
+}
+
+.arc-scope[data-theme="translucent"] .arc-row {
+  transition: background 100ms ease;
+}
+
+.arc-scope[data-theme="translucent"] .arc-row.is-selected {
+  background: linear-gradient(
+    90deg,
+    color-mix(in srgb, var(--arc-accent) 24%, transparent),
+    var(--arc-selected) 70%
+  );
+  box-shadow: inset 2px 0 0 var(--arc-accent);
+}
+
+.arc-scope[data-theme="translucent"] .arc-favicon {
+  box-shadow: 0 1px 2px rgba(0, 0, 0, 0.25);
+}
+
+.arc-scope[data-theme="translucent"] .arc-footer {
+  background: rgba(0, 0, 0, 0.12);
+}
+
+.arc-scope[data-theme="translucent"] .arc-toast {
+  background: var(--arc-panel-bg);
+  -webkit-backdrop-filter: var(--arc-blur);
+  backdrop-filter: var(--arc-blur);
+  box-shadow: var(--arc-shadow), inset 0 1px 0 rgba(255, 255, 255, 0.09);
+}
+
 /* No backdrop-filter support: fall back to solid surfaces */
 @supports not ((backdrop-filter: blur(1px)) or (-webkit-backdrop-filter: blur(1px))) {
   .arc-panel,
   .arc-toast {
+    background: var(--arc-bg);
+  }
+  .arc-scope[data-theme="translucent"] .arc-panel,
+  .arc-scope[data-theme="translucent"] .arc-toast {
     background: var(--arc-bg);
   }
 }

@@ -13,7 +13,7 @@
   const MODE = IS_EXTENSION_PAGE ? document.body?.dataset.mode || 'page' : 'overlay';
   const PAGE_FROM = IS_EXTENSION_PAGE ? new URLSearchParams(location.search).get('from') || '' : '';
   const FAVICON_BASE = chrome.runtime.getURL('/_favicon/');
-  const { parseQuery } = globalThis.ArcSearch;
+  const { parseQuery, tokenize, SEARCH_ENGINE_LIST, BLANK_TAB_URLS: BLANK_TAB_URL_LIST } = globalThis.ArcSearch;
 
   // The isolated world survives an extension reload but its chrome.* bindings do not.
   // Tear down any instance a previous version of this script left behind.
@@ -22,29 +22,39 @@
   }
 
   const DEFAULT_SETTINGS = { searchEngine: 'google', resetUrl: '', theme: 'dark' };
-  const SEARCH_ENGINES = [
-    ['google', 'Google'],
-    ['duckduckgo', 'DuckDuckGo'],
-    ['bing', 'Bing'],
-    ['brave', 'Brave Search'],
-    ['ecosia', 'Ecosia'],
-    ['perplexity', 'Perplexity'],
-    ['chatgpt', 'ChatGPT'],
-    ['gemini', 'Gemini'],
-    ['claude', 'Claude']
-  ];
+  const SEARCH_ENGINES = SEARCH_ENGINE_LIST.map(engine => [engine.id, engine.name]);
   const THEMES = [
     ['dark', 'Dark'],
     ['light', 'Light'],
-    ['system', 'Match system']
+    ['system', 'Match system'],
+    ['translucent', 'Translucent']
   ];
   const MODIFIER_KEYS = new Set(['Control', 'Alt', 'Meta', 'Shift', 'CapsLock']);
-  const BLANK_TAB_URLS = new Set(['', 'about:blank', 'chrome://newtab', 'chrome://new-tab-page', 'chrome://new-tab-page-third-party', 'edge://newtab']);
+  const BLANK_TAB_URLS = new Set(BLANK_TAB_URL_LIST);
 
   function isBlankTabUrl(url) {
     return BLANK_TAB_URLS.has((url || '').replace(/\/+$/, ''));
   }
   const IS_MAC = /Mac|iPhone|iPad/.test(navigator.platform);
+  // The manifest's suggested key, used when the browser has not bound the command.
+  function switchSuggestion() {
+    try {
+      const suggested = chrome.runtime.getManifest().commands?.['quick-switch']?.suggested_key;
+      return (IS_MAC ? suggested?.mac : suggested?.default) || 'Ctrl+Q';
+    } catch {
+      return 'Ctrl+Q';
+    }
+  }
+  function switchSuggestionModifiers() {
+    const alias = { cmd: 'Meta', command: 'Meta', meta: 'Meta', control: 'Control', ctrl: 'Control' };
+    const modifiers = switchSuggestion().split('+').slice(0, -1)
+      .map(part => part.trim().toLowerCase())
+      .filter(Boolean)
+      .map(part => alias[part] || (part.charAt(0).toUpperCase() + part.slice(1)));
+    return modifiers.length ? modifiers : ['Control'];
+  }
+  const SWITCH_SUGGESTION_LABEL = switchSuggestion();
+  const SWITCH_SUGGESTION_MODIFIERS = switchSuggestionModifiers();
   // Hold this key and the first nine results show a number; tap it to jump there.
   // Super/Windows is owned by the OS, so it is Ctrl everywhere but the Mac.
   const JUMP_MODIFIER = IS_MAC ? 'Meta' : 'Control';
@@ -123,10 +133,6 @@
     };
   }
 
-  function tokenize(query) {
-    return query.toLowerCase().trim().split(/\s+/).filter(Boolean);
-  }
-
   function faviconFor(url) {
     return `${FAVICON_BASE}?pageUrl=${encodeURIComponent(url)}&size=32`;
   }
@@ -168,6 +174,7 @@
   function applyTheme() {
     if (!dom.scope) return;
     const theme = state.settings.theme;
+    // 'system' resolves to dark/light; 'translucent' is its own theme and passes through.
     dom.scope.dataset.theme = theme === 'system' ? (colorScheme.matches ? 'dark' : 'light') : theme;
   }
 
@@ -544,9 +551,10 @@
   function renderFooter() {
     const parts = [];
     if (state.view === 'switch') {
-      const label = state.switchShortcut?.label || 'Ctrl+Q';
-      const modifier = state.switchShortcut?.modifiers?.[0] === 'Alt' ? (IS_MAC ? 'option' : 'alt')
-        : state.switchShortcut?.modifiers?.[0] === 'Meta' ? '⌘' : 'ctrl';
+      const label = state.switchShortcut?.label || SWITCH_SUGGESTION_LABEL;
+      const shortcutModifiers = state.switchShortcut?.modifiers || SWITCH_SUGGESTION_MODIFIERS;
+      const modifier = shortcutModifiers[0] === 'Alt' ? (IS_MAC ? 'option' : 'alt')
+        : shortcutModifiers[0] === 'Meta' ? '⌘' : 'ctrl';
       parts.push(hint(label, 'next'), hint('⇧ ' + label, 'previous'), hint(modifier, 'release to switch'));
     } else if (state.view === 'settings') {
       parts.push(hint('esc', 'back'));
@@ -1057,7 +1065,7 @@
   // ---------------------------------------------------------------------------
 
   function isHeld(event) {
-    const modifiers = state.switchShortcut?.modifiers || ['Control'];
+    const modifiers = state.switchShortcut?.modifiers || SWITCH_SUGGESTION_MODIFIERS;
     return modifiers.every(name => event.getModifierState(name));
   }
 
@@ -1228,6 +1236,9 @@
     configure.type = 'button';
     configure.addEventListener('click', openShortcuts);
     panel.append(configure);
+    const hint = el('p', 'arc-settings-hint');
+    hint.textContent = 'Chrome decides which keys each shortcut uses — rebind the quick switch in Chrome (e.g. to Alt+Tab) and the palette adapts automatically.';
+    panel.append(hint);
 
     panel.append(el('div', 'arc-settings-section', 'Search'));
     panel.append(selectRow('Search engine for queries with no match', SEARCH_ENGINES, state.settings.searchEngine, v => saveSetting('searchEngine', v)));

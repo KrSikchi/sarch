@@ -721,7 +721,7 @@ async function getSwitchShortcut() {
     const shortcut = commands.find(c => c.name === 'quick-switch')?.shortcut;
     if (!shortcut) return fallback;
     const modifiers = SHORTCUT_MODIFIERS.filter(([re]) => re.test(shortcut.replace(/MacCtrl/i, 'Ctrl'))).map(([, name]) => name);
-    const key = (shortcut.match(/([a-z0-9])$/i)?.[1] || 'q').toLowerCase();
+    const key = (shortcut.match(/([^+]+)$/)?.[1] || 'q').toLowerCase();
     return { modifiers: modifiers.length ? modifiers : fallback.modifiers, key, label: shortcut };
   } catch {
     return fallback;

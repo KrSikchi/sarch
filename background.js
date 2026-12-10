@@ -194,7 +194,11 @@ function isSearchableUrl(url) {
 
 // Tabs the user closed recently, newest first. Tabs inside a closed window are
 // listed individually so any of them can be brought back on its own.
+const CLOSED_CACHE_TTL_MS = 10 * 1000; // refetch at most once per 10s per worker
+let closedCache = null; // { at: number, items: array }
+
 async function getRecentlyClosed() {
+  if (closedCache && Date.now() - closedCache.at < CLOSED_CACHE_TTL_MS) return closedCache.items;
   if (!chrome.sessions) return [];
   let sessions;
   try {
@@ -221,15 +225,17 @@ async function getRecentlyClosed() {
       });
     }
   }
+  closedCache = { at: Date.now(), items };
   return items;
 }
+
+const THREE_MONTHS_MS = 90 * 24 * 60 * 60 * 1000; // ~3 months; hard ceiling, not a default
 
 async function getHistory(query) {
   if (!chrome.history) return [];
   let entries;
   try {
-    // startTime defaults to the last 24 hours; we want everything.
-    entries = await chrome.history.search({ text: query, maxResults: 80, startTime: 0 });
+    entries = await chrome.history.search({ text: query, maxResults: 80, startTime: Date.now() - THREE_MONTHS_MS });
   } catch {
     return [];
   }
@@ -270,25 +276,37 @@ const GROUP_LABELS = {
   workspaces: 'Workspaces'
 };
 
+let sourcesCache = null;
+
+// Re-read when the configured sources change, and whenever the worker restarts.
+chrome.storage.onChanged?.addListener((changes, area) => {
+  if (area === 'sync' && changes.sources) sourcesCache = null;
+});
+
 async function readSearchSettings() {
+  if (sourcesCache) return { sources: sourcesCache };
   try {
     const stored = await chrome.storage.sync.get('sources');
-    return { sources: mergeSources(stored?.sources) };
+    sourcesCache = mergeSources(stored?.sources);
+    return { sources: sourcesCache };
   } catch {
+    // Do not cache a fallback config on transient failure.
     return { sources: mergeSources(null) };
   }
 }
 
 async function handleSearch({ query }, ctx) {
   const { scope, query: q } = parseQuery(query);
-  const { sources } = await readSearchSettings();
+  const sourcesPromise = readSearchSettings(); // in flight alongside the other reads
   if (!scope && /^@\w*$/.test(q)) {
+    const { sources } = await sourcesPromise;
     const visible = SCOPES.filter(s => sourceVisible(sources, s, 'search'));
     return { groups: [{ label: 'Search in', items: visible.filter(s => s.startsWith(q.slice(1).toLowerCase())).map(s => ({
       type: 'scope', id: s, title: `@${s}`, description: `Search ${s === 'closed' ? 'recently closed tabs' : s}`, icon: '@'
     })) }] };
   }
   if (scope) {
+    const { sources } = await sourcesPromise;
     if (!sourceVisible(sources, scope, 'search')) return { groups: [] };
     let items;
     switch (scope) {
@@ -306,12 +324,13 @@ async function handleSearch({ query }, ctx) {
   }
   if (!q) return { groups: [] };
 
-  const [tabs, { favorites, all: bookmarks }, closed, history, workspaces] = await Promise.all([
+  const [tabs, { favorites, all: bookmarks }, closed, history, workspaces, { sources }] = await Promise.all([
     getMruTabs(ctx.windowId),
     getBookmarks(),
     getRecentlyClosed(),
-    sourceVisible(sources, 'history', 'search') ? getHistory(q) : Promise.resolve([]),
-    sourceVisible(sources, 'workspaces', 'search') ? getWorkspaces() : Promise.resolve([])
+    sourcesPromise.then(({ sources }) => sourceVisible(sources, 'history', 'search') ? getHistory(q) : Promise.resolve([])),
+    sourcesPromise.then(({ sources }) => sourceVisible(sources, 'workspaces', 'search') ? getWorkspaces() : Promise.resolve([])),
+    sourcesPromise
   ]);
 
   const recentTabItems = sourceVisible(sources, 'recents', 'search')
@@ -358,13 +377,14 @@ async function handleSearch({ query }, ctx) {
 
 // Shown when the palette opens with an empty query.
 async function handleHome(_msg, ctx) {
-  const { sources } = await readSearchSettings();
-  const [tabs, { favorites, all: bookmarks }, closed, history, workspaces] = await Promise.all([
+  const sourcesPromise = readSearchSettings(); // in flight alongside the other reads
+  const [tabs, { favorites, all: bookmarks }, closed, history, workspaces, { sources }] = await Promise.all([
     getMruTabs(ctx.windowId),
     getBookmarks(),
     getRecentlyClosed(),
-    sourceVisible(sources, 'history', 'home') ? getHistory('') : Promise.resolve([]),
-    sourceVisible(sources, 'workspaces', 'home') ? getWorkspaces() : Promise.resolve([])
+    sourcesPromise.then(({ sources }) => sourceVisible(sources, 'history', 'home') ? getHistory('') : Promise.resolve([])),
+    sourcesPromise.then(({ sources }) => sourceVisible(sources, 'workspaces', 'home') ? getWorkspaces() : Promise.resolve([])),
+    sourcesPromise
   ]);
   const recents = tabs
     .filter(t => !t.active && t.id !== ctx.tabId && !isBlankTab(t.url))
@@ -481,9 +501,22 @@ async function handleNavigate({ query, disposition = 'newTab', forceEngine = fal
 
 const WORKSPACE_PREFIX = 'workspace:';
 
+let workspacesCache = null;
+
+function invalidateWorkspaces() {
+  workspacesCache = null;
+}
+
+// Keep the workspace list in memory; refresh it on any change to the workspace:* keys.
+chrome.storage.onChanged?.addListener((changes, area) => {
+  if (area !== 'local') return;
+  if (Object.keys(changes).some(key => key.startsWith(WORKSPACE_PREFIX))) invalidateWorkspaces();
+});
+
 async function getWorkspaces() {
+  if (workspacesCache) return workspacesCache;
   const stored = await chrome.storage.local.get(null);
-  return Object.entries(stored)
+  const result = Object.entries(stored)
     .filter(([key, value]) => key.startsWith(WORKSPACE_PREFIX) && Array.isArray(value?.tabs))
     .map(([key, value]) => ({
       type: 'workspace', id: key.slice(WORKSPACE_PREFIX.length), title: value.name,
@@ -491,6 +524,8 @@ async function getWorkspaces() {
       icon: '▣', keywords: ['open', 'workspace', 'restore', 'session'], updatedAt: value.updatedAt
     }))
     .sort((a, b) => b.updatedAt - a.updatedAt);
+  workspacesCache = result;
+  return result;
 }
 
 async function readWorkspace(id) {
@@ -505,6 +540,7 @@ async function saveWorkspace({ id, name, operation = 'save' }, ctx) {
   if (operation === 'delete') {
     if (!existing) throw new Error('Choose a workspace to delete.');
     await chrome.storage.local.remove(WORKSPACE_PREFIX + id);
+    invalidateWorkspaces();
     return { success: true };
   }
   if (!['save', 'rename', 'replace'].includes(operation)) throw new Error('Unknown workspace action.');
@@ -529,6 +565,7 @@ async function saveWorkspace({ id, name, operation = 'save' }, ctx) {
   }
   const workspaceId = id || crypto.randomUUID();
   await chrome.storage.local.set({ [WORKSPACE_PREFIX + workspaceId]: workspace });
+  invalidateWorkspaces();
   return { success: true, id: workspaceId, count: workspace.tabs.length };
 }
 
@@ -867,6 +904,5 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
   return true;
 });
 
-// Warm the caches so the first palette open is instant.
-loadMru();
-getBookmarks().catch(() => {});
+// No unconditional warm-up: values load lazily on first use (and are cached)
+// so the first palette open does not compete with a full getTree() background job.

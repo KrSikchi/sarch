@@ -352,7 +352,7 @@
     if (MODE === 'overlay') {
       close();
     } else if (MODE === 'popup') {
-      setTimeout(() => window.close(), state.toastTimer ? 1400 : 0);
+      window.close(); // close immediately — no toast deferral
     } else {
       clearQuery();
     }
@@ -933,6 +933,58 @@
     return 'newTab';
   }
 
+  // Directly launches URL-ish results (bookmarks, history, tabs) from the
+  // palette, skipping the service-worker round trip. Closed tabs, workspaces
+  // and everything else keep the message path. Returns false when chrome.tabs
+  // is unavailable, in which case the caller falls back to send({ action: 'open' }).
+  async function directOpenResult(result, closeSource) {
+    if (typeof chrome === 'undefined' || !chrome.tabs?.create || !chrome.tabs?.update) return false;
+    const ctx = state.ctx || await currentCtx();
+    if (!ctx?.tabId) return false;
+    if (result.type === 'tab') {
+      await chrome.tabs.update(result.id, { active: true }).catch(() => {});
+      if (result.windowId != null && result.windowId !== ctx.windowId) {
+        chrome.windows.update(result.windowId, { focused: true }).catch(() => {});
+      }
+      if (closeSource && ctx.tabId != null && ctx.tabId !== result.id) {
+        chrome.tabs.remove(ctx.tabId).catch(() => {});
+      }
+      return true;
+    }
+    if (result.type !== 'bookmark' && result.type !== 'history') return false;
+    const url = result.url;
+    if (dispositionFor() === 'currentTab' && ctx.tabId != null) {
+      try {
+        await chrome.tabs.update(ctx.tabId, { url });
+        return true;
+      } catch {
+        // fall through to a new tab
+      }
+    }
+    try {
+      await chrome.tabs.create({
+        url,
+        ...(ctx.windowId != null ? { windowId: ctx.windowId } : {}),
+        ...(ctx.tabId != null && ctx.windowId != null ? { openerTabId: ctx.tabId } : {})
+      });
+    } catch {
+      try {
+        await chrome.tabs.create({ url });
+      } catch { /* the palette closes anyway */ }
+    }
+    return true;
+  }
+
+  // The tab hosting the palette (overlay/page) or the tab the popup came from.
+  async function currentCtx() {
+    try {
+      const [tab] = await chrome.tabs.query({ active: true, lastFocusedWindow: true });
+      return tab ? { tabId: tab.id, windowId: tab.windowId } : null;
+    } catch {
+      return null;
+    }
+  }
+
   async function activate(index) {
     if (state.busy) return;
     const item = state.items[index];
@@ -954,11 +1006,16 @@
       await runAction(item);
       return;
     }
+    const closeSource = replacesSource() && (item.type === 'tab' || item.type === 'closed');
+    if (await directOpenResult(item, closeSource)) {
+      finish();
+      return;
+    }
     send({
       action: 'open',
       result: item,
       disposition: dispositionFor(),
-      closeSource: replacesSource() && (item.type === 'tab' || item.type === 'closed')
+      closeSource
     });
     finish();
   }

@@ -17,10 +17,24 @@ function harness() {
     { id: 5, windowId: 20, index: 0, title: 'Other window', url: 'https://other.example.com/' }
   ];
   const event = { addListener() {} };
-  const area = data => ({
+  // Faithful emulation of chrome.storage: one onChanged on the storage object,
+  // fired per-area with (changes, areaName), exactly like the real API.
+  const storageListeners = [];
+  const area = (data, name) => ({
     async get(key) { return structuredClone(key == null ? data : typeof key === 'string' ? { [key]: data[key] } : { ...key, ...data }); },
-    async set(values) { Object.assign(data, structuredClone(values)); },
-    async remove(key) { delete data[key]; }
+    async set(values) {
+      const changes = {};
+      for (const [k, v] of Object.entries(structuredClone(values))) {
+        changes[k] = { oldValue: data[k], newValue: v };
+        data[k] = v;
+      }
+      for (const l of storageListeners) l(changes, name);
+    },
+    async remove(key) {
+      const changes = { [key]: { oldValue: data[key], newValue: undefined } };
+      delete data[key];
+      for (const l of storageListeners) l(changes, name);
+    }
   });
   const chrome = {
     action: {
@@ -33,7 +47,7 @@ function harness() {
       getManifest: () => JSON.parse(fs.readFileSync(require.resolve('../manifest.json'), 'utf8')),
       onMessage: event
     },
-    storage: { local: area(local), session: area({}), sync: area({}) },
+    storage: { local: area(local, 'local'), session: area({}, 'session'), sync: area({}, 'sync'), onChanged: { addListener(l) { storageListeners.push(l); }, removeListener(l) { const i = storageListeners.indexOf(l); if (i !== -1) storageListeners.splice(i, 1); } } },
     tabs: {
       onActivated: event, onRemoved: event, onReplaced: event,
       async query(query) { return tabs.filter(t => query.windowId == null || t.windowId === query.windowId).map(t => ({ ...t })); },
